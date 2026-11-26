@@ -82,14 +82,8 @@ IMAGE_CMD:ostree () {
     mkdir -p usr/share/sota/
     echo -n "${OSTREE_BRANCHNAME}" > usr/share/sota/branchname
 
-    # home directories get copied from the OE root later to the final sysroot
-    # Create a symlink to var/rootdirs/home to make sure the OSTree deployment
-    # redirects /home to /var/rootdirs/home.
-    ostree_rmdir_helper home
-    ln -sf var/rootdirs/home home
-
     # Move persistent directories to /var
-    dirs="opt mnt media srv"
+    dirs="home opt mnt media srv"
 
     for dir in ${dirs}; do
         ostree_rmdir_helper ${dir}
@@ -100,6 +94,27 @@ IMAGE_CMD:ostree () {
             echo "mkdir -p /var/rootdirs/${dir}; chmod 755 /var/rootdirs/${dir}" >>${tmpfiles_conf}
         fi
         ln -sf var/rootdirs/${dir} ${dir}
+    done
+
+    # Recreate the home directories of the image's users, which image_types_ota
+    # only copies into the first deployment's /var.
+    for homedir in $(awk -F: '$6 ~ "^/home/." { print $6 }' usr/etc/passwd | sort -u); do
+        if [ ! -d ${IMAGE_ROOTFS}${homedir} ] || [ -L ${IMAGE_ROOTFS}${homedir} ]; then
+            continue
+        fi
+        mode=$(stat -c %a ${IMAGE_ROOTFS}${homedir})
+        uid=$(stat -c %u ${IMAGE_ROOTFS}${homedir})
+        gid=$(stat -c %g ${IMAGE_ROOTFS}${homedir})
+        user=$(awk -F: -v id=${uid} '$3 == id { print $1; exit }' usr/etc/passwd)
+        group=$(awk -F: -v id=${gid} '$3 == id { print $1; exit }' usr/etc/group)
+        user=${user:-${uid}}
+        group=${group:-${gid}}
+
+        if [ -n "${SYSTEMD_USED}" ]; then
+            echo "d /var/rootdirs${homedir} :0${mode} :${user} :${group} -" >>${tmpfiles_conf}
+        else
+            echo "[ -d /var/rootdirs${homedir} ] || { mkdir -p /var/rootdirs${homedir}; chmod ${mode} /var/rootdirs${homedir}; chown ${user}:${group} /var/rootdirs${homedir}; }" >>${tmpfiles_conf}
+        fi
     done
 
     ostree_rmdir_helper root
