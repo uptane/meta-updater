@@ -7,7 +7,7 @@ IMAGE_CLASSES += "image_types_qcom"
 IMAGE_FSTYPES += "ota-esp qcomflash"
 IMAGE_TYPEDEP:qcomflash += "ota-ext4 ota-esp"
 
-# Handled by ostree
+# Handled by ostree, or set by OSTREE_SEALED_UKI
 UKI_CMDLINE = ""
 OSTREE_KERNEL_ARGS ?= "console=${KERNEL_CONSOLE} ${OSTREE_KERNEL_ARGS_COMMON} ${KERNEL_CMDLINE_EXTRA}"
 
@@ -21,6 +21,7 @@ EXTRA_IMAGECMD:ota-esp = "-s 1 -S ${QCOM_VFAT_SECTOR_SIZE}"
 UKI_IMAGE_CLASS = "uki"
 # No support for UKI on armv7
 UKI_IMAGE_CLASS:qcom-armv7a = ""
+OSTREE_SEALED_UKI:qcom-armv7a = "0"
 IMAGE_CLASSES += "${UKI_IMAGE_CLASS}"
 IMAGE_CLASSES:remove:pn-initramfs-ostree-image = "${UKI_IMAGE_CLASS}"
 
