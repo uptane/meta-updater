@@ -91,10 +91,13 @@ IMAGE_CMD:ota () {
 	# Use OSTree hash to avoid any potential race conditions between
 	# multiple builds accessing the same ${OSTREE_REPO}.
 	ostree --repo=${OTA_SYSROOT}/ostree/repo pull-local --disable-fsync --remote=${OSTREE_OSNAME} ${OSTREE_REPO} ${ostree_target_hash}
+	# A sealed UKI carries the kernel arguments itself.
 	kargs_list=""
-	for arg in $(printf '%s' "${OSTREE_KERNEL_ARGS}"); do
-		kargs_list="${kargs_list} --karg-append=${arg}"
-	done
+	if [ "${OSTREE_SEALED_UKI}" != "1" ]; then
+		for arg in $(printf '%s' "${OSTREE_KERNEL_ARGS}"); do
+			kargs_list="${kargs_list} --karg-append=${arg}"
+		done
+	fi
 
 	# Create the same reference on the device we use in the archive OSTree
 	# repo in ${OSTREE_REPO}. This reference will show up when showing the

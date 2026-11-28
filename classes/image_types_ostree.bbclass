@@ -142,6 +142,17 @@ IMAGE_CMD:ostree () {
         # vmlinuz needs to exist for ostree to understand the deployment
         cp ${DEPLOY_DIR_IMAGE}/${UKI_FILENAME} usr/lib/modules/${kernelver}/vmlinuz
         ln usr/lib/modules/${kernelver}/vmlinuz usr/lib/modules/${kernelver}/uki.efi
+        if [ "${OSTREE_SEALED_UKI}" = "1" ]; then
+            # ostree reads the UKI's boot id from ostree-boot-id
+            boot_id="$(cat ${DEPLOY_DIR_IMAGE}/${UKI_FILENAME}.boot-id)"
+            if [ -z "${boot_id}" ] || ! grep -aoE 'ostree=/ostree/root\.[a-z0-9._-]+' usr/lib/modules/${kernelver}/uki.efi | \
+                    grep -qxF "ostree=/ostree/root.${boot_id}"; then
+                bbfatal "${UKI_FILENAME} was not built with the sealed boot id '${boot_id}'"
+            fi
+            echo "${boot_id}" > usr/lib/modules/${kernelver}/ostree-boot-id
+        fi
+    elif [ "${OSTREE_SEALED_UKI}" = "1" ]; then
+        bbfatal "OSTREE_SEALED_UKI needs a UKI: add uki to IMAGE_CLASSES"
     fi
 
     # Copy image manifest
@@ -157,6 +168,32 @@ require recipes-extended/ostree/gen-cfs-keys.inc
 
 python() {
     cfs_signed_task_setup(d, 'do_image_ostreecommit')
+}
+
+# Keep DATETIME in BUILD_ID out of do_uki's signature, as os-release.bb does
+BUILD_ID[vardepsexclude] += "DATETIME"
+
+python() {
+    if d.getVar('OSTREE_SEALED_UKI') != '1':
+        return
+
+    import re
+    boot_id = d.getVar('OSTREE_SEALED_BOOT_ID')
+    if (not re.fullmatch(r'[a-z0-9._-]{1,64}', boot_id) or boot_id in ('a', 'b')
+            or boot_id.endswith('.tmp')):
+        bb.fatal("OSTREE_SEALED_BOOT_ID '%s' must be 1 to 64 of a-z, 0-9, '.', '_' and '-', "
+                 "and not 'a', 'b' or end in '.tmp'" % boot_id)
+
+    d.setVar('UKI_CMDLINE', '${OSTREE_KERNEL_ARGS} ostree=/ostree/root.${OSTREE_SEALED_BOOT_ID}')
+    d.appendVarFlag('do_uki', 'postfuncs', ' sota_uki_boot_id')
+}
+
+# do_uki does not run again for a new DATETIME; record the boot id it used
+python sota_uki_boot_id() {
+    path = os.path.join(d.getVar('DEPLOY_DIR_IMAGE'), d.getVar('UKI_FILENAME') + '.boot-id')
+    with open(path + '.tmp', 'w') as f:
+        f.write(d.getVar('OSTREE_SEALED_BOOT_ID') + '\n')
+    os.replace(path + '.tmp', path)
 }
 
 EXTRA_OSTREE_COMMIT:append:cfs-signed = " \

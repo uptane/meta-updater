@@ -41,6 +41,13 @@ OSTREE_BOOT_PARTITION ??= "/boot"
 OSTREE_KERNEL ??= "${KERNEL_IMAGETYPE}"
 OSTREE_KERNEL_ARGS_COMMON ??= "root=LABEL=otaroot rootfstype=ext4"
 OSTREE_KERNEL_ARGS ??= "${OSTREE_KERNEL_ARGS_COMMON}"
+# "1": seal OSTREE_KERNEL_ARGS plus ostree=/ostree/root.BOOTID in the UKI
+# (IMAGE_CLASSES += "uki"), where Secure Boot covers them; replaces UKI_CMDLINE
+OSTREE_SEALED_UKI ??= "0"
+# The boot id sealed in the UKI; two deployments cannot share one. It only
+# changes when do_uki runs again, not when only the ostree commit is rebuilt.
+OSTREE_SEALED_BOOT_ID ??= "${@d.getVar('BUILD_ID') or d.getVar('DATETIME')}"
+OSTREE_SEALED_BOOT_ID[vardepsexclude] = "DATETIME"
 OSTREE_DEPLOY_DEVICETREE ??= "0"
 OSTREE_DEVICETREE ??= "${KERNEL_DEVICETREE}"
 OSTREE_MULTI_DEVICETREE_SUPPORT ??= "0"
