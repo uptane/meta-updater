@@ -1,0 +1,1453 @@
+From bca23c7299fddcfbcad7e1d40cc5c03e806f6f85 Mon Sep 17 00:00:00 2001
+From: Ricardo Salveti <ricardo.salveti@oss.qualcomm.com>
+Date: Sat, 28 Nov 2026 22:31:28 +0000
+Subject: [PATCH] deploy: add sealed UKI support
+
+Let a deployment boot from a Unified Kernel Image whose kernel command
+line is embedded (and typically signed for UEFI Secure Boot) in its
+.cmdline section. Such a command line cannot carry the ostree= bootlink,
+whose bootversion and bootserial are only assigned at deploy time, so it
+names the deployment through a fixed selector instead:
+
+    ostree=/ostree/root.BOOTID
+
+BOOTID is chosen when the UKI is built and shipped in the tree as
+usr/lib/modules/KVER/ostree-boot-id. ostree-prepare-root already
+resolves the ostree= target through symlinks, so only the deploy side
+changes:
+
+- maintain /ostree/root.BOOTID pointing at the deployment. A selector
+  never moves while its deployment is committed: a deployment list that
+  gives a committed deployment's boot id to another one (e.g. a redeploy
+  of the same commit) is refused before anything is written, and so is
+  staging one. Cleanup removes dangling selectors;
+- write the loader entry without an options line, so systemd-boot passes
+  no load options and systemd-stub uses the embedded command line, and
+  record the bootlink in an x-ostree-bootlink key for enumeration; the
+  boot id is kept in an x-ostree-uki-boot-id key;
+- resolve the stateroot through the selector in the system generator,
+  accept deployments without kargs in the soft-reboot check, and refuse
+  in-place karg changes and kexec on sealed deployments.
+
+With sysroot.sd-boot-type2 set (systemd-boot only), the UKIs are
+published as Boot Loader Specification type-2 entries,
+EFI/Linux/ostree-INDEX-BOOTID.efi, which systemd-boot orders by file
+name, and the type-1 entries move to loader/entries.ostree, which it
+does not scan; these keep an options line with just the bootlink. The
+UKIs are copied from the deployments, not installed in /boot/ostree, so
+the ESP holds one copy of each. They are copied before the
+boot-directory swap, under names the boot loader does not load, so a
+failure leaves the running system untouched;
+after the swap the files of removed deployments are deleted and the
+others renamed to their index, keeping the boot counter suffix. Cleanup
+reconciles EFI/Linux with the committed deployments, so an interrupted
+publish converges.
+
+Upstream-Status: Pending
+Signed-off-by: Ricardo Salveti <ricardo.salveti@oss.qualcomm.com>
+---
+ man/ostree.repo-config.xml                    |  24 +
+ src/libostree/ostree-bootconfig-parser.c      |  10 +-
+ src/libostree/ostree-bootloader-sd-boot.c     | 476 +++++++++++++++++-
+ src/libostree/ostree-impl-system-generator.c  |   9 +-
+ src/libostree/ostree-repo-private.h           |   1 +
+ src/libostree/ostree-repo.c                   |   4 +
+ src/libostree/ostree-sysroot-cleanup.c        |  62 ++-
+ src/libostree/ostree-sysroot-deploy.c         | 362 ++++++++++++-
+ src/libostree/ostree-sysroot-private.h        |  12 +
+ src/libostree/ostree-sysroot.c                |  36 +-
+ .../ot-admin-instutil-builtin-set-kargs.c     |   2 +-
+ 11 files changed, 952 insertions(+), 46 deletions(-)
+
+diff --git a/man/ostree.repo-config.xml b/man/ostree.repo-config.xml
+index 5009adbe..c70b21ed 100644
+--- a/man/ostree.repo-config.xml
++++ b/man/ostree.repo-config.xml
+@@ -477,6 +477,30 @@ License along with this library. If not, see <https://www.gnu.org/licenses/>.
+         </para></listitem>
+       </varlistentry>
+ 
++      <varlistentry>
++        <term><varname>sd-boot-type2</varname></term>
++        <listitem><para>A boolean value; defaults to false. When set to true and the
++        <literal>bootloader</literal> is <literal>systemd-boot</literal>, sealed Unified Kernel
++        Images (UKIs carrying an embedded kernel command line with a fixed
++        <literal>ostree=/ostree/root.BOOTID</literal> selector, marked by an
++        <literal>ostree-boot-id</literal> file in the deployment tree) are published as
++        boot loader specification type-2 entries under <literal>EFI/Linux</literal> on the ESP,
++        named <literal>ostree-INDEX-BOOTID[+TRIES].efi</literal> and copied there straight from
++        the deployment, with no copy in the usual <literal>/boot/ostree</literal> directory.
++        The boot loader discovers and
++        orders them by file name, so no <literal>options</literal>-bearing type-1 entries are
++        written; ostree keeps its own bookkeeping fragments in
++        <literal>loader/entries.ostree</literal>, which the boot loader does not scan. Every
++        deployment must be a sealed UKI in this mode. systemd-boot orders type-2 entries by
++        the version fields of the os-release embedded in the UKI before their file names, so
++        the UKIs must not carry <literal>IMAGE_VERSION</literal>, <literal>VERSION</literal>,
++        <literal>VERSION_ID</literal> or <literal>BUILD_ID</literal> (or must all carry the
++        same values) for the deployment order to apply. More details on the entry types in the
++        <ulink url="https://uapi-group.org/specifications/specs/boot_loader_specification/">
++        The Boot Loader Specification</ulink>.
++        </para></listitem>
++      </varlistentry>
++
+       <varlistentry>
+         <term><varname>bls-append-except-default</varname></term>
+         <listitem><para>A semicolon separated string list of key-value pairs. For example:
+diff --git a/src/libostree/ostree-bootconfig-parser.c b/src/libostree/ostree-bootconfig-parser.c
+index 80c4710f..1c18c19d 100644
+--- a/src/libostree/ostree-bootconfig-parser.c
++++ b/src/libostree/ostree-bootconfig-parser.c
+@@ -215,13 +215,18 @@ ostree_bootconfig_parser_parse (OstreeBootconfigParser *self, GFile *path,
+  * ostree_bootconfig_parser_set:
+  * @self: Parser
+  * @key: the key
+- * @value: the key
++ * @value: (nullable): the value, or %NULL to remove the key
+  *
+  * Set the @key/@value pair to the boot configuration dictionary.
+  */
+ void
+ ostree_bootconfig_parser_set (OstreeBootconfigParser *self, const char *key, const char *value)
+ {
++  if (value == NULL)
++    {
++      g_hash_table_remove (self->options, key);
++      return;
++    }
+   g_hash_table_replace (self->options, g_strdup (key), g_strdup (value));
+ }
+ 
+@@ -363,7 +368,8 @@ ostree_bootconfig_parser_write (OstreeBootconfigParser *self, GFile *output,
+  * serialized kargs), so they must NOT be duplicated into bootconfig-extra.
+  */
+ static const char *const standard_bls_keys[]
+-    = { "title", "version", "options", "linux", "initrd", "devicetree", NULL };
++    = { "title", "version", "options", "linux", "initrd", "devicetree",
++        "x-ostree-bootlink", "x-ostree-uki-boot-id", NULL };
+ 
+ static gboolean
+ is_standard_bls_key (const char *key)
+diff --git a/src/libostree/ostree-bootloader-sd-boot.c b/src/libostree/ostree-bootloader-sd-boot.c
+index d7fa7d16..b0c3c3ac 100644
+--- a/src/libostree/ostree-bootloader-sd-boot.c
++++ b/src/libostree/ostree-bootloader-sd-boot.c
+@@ -22,19 +22,47 @@
+ 
+ #include "config.h"
+ 
++#include "ostree-bootconfig-parser-private.h"
++#include "ostree-repo-private.h"
+ #include "ostree-sysroot-private.h"
+ #include "ostree-bootloader-sd-boot.h"
+ #include "otutil.h"
+ 
++#include <inttypes.h>
+ #include <string.h>
+ 
+ static const char sdboot_config_path[] = "boot/loader/loader.conf";
++/* Where systemd-boot discovers type-2 entries; relative to the boot fd (the ESP
++ * root), not the sysroot fd. */
++static const char sdboot_uki_dir[] = "EFI/Linux";
++static const char sdboot_default_line[] = "default ostree-*";
++
++/* A UKI to publish into EFI/Linux. */
++typedef struct
++{
++  char *bootid;      /* as in ostree=/ostree/root.BOOTID */
++  guint index;       /* as in bootloader_entry_filename() */
++  char *src_relpath; /* the deployment's uki.efi, relative to the sysroot fd */
++  char *seed_counter; /* "+L[-D]" for a new file, or NULL */
++} SdbootPublishItem;
++
++static void
++sdboot_publish_item_free (SdbootPublishItem *item)
++{
++  if (!item)
++    return;
++  g_free (item->bootid);
++  g_free (item->src_relpath);
++  g_free (item->seed_counter);
++  g_free (item);
++}
+ 
+ struct _OstreeBootloaderSdboot
+ {
+   GObject       parent_instance;
+ 
+   OstreeSysroot  *sysroot;
++  GPtrArray      *pending; /* (element-type SdbootPublishItem), for post_bls_sync */
+ };
+ 
+ typedef GObjectClass OstreeBootloaderSdbootClass;
+@@ -43,6 +71,53 @@ static void _ostree_bootloader_sdboot_bootloader_iface_init (OstreeBootloaderInt
+ G_DEFINE_TYPE_WITH_CODE (OstreeBootloaderSdboot, _ostree_bootloader_sdboot, G_TYPE_OBJECT,
+                          G_IMPLEMENT_INTERFACE (OSTREE_TYPE_BOOTLOADER, _ostree_bootloader_sdboot_bootloader_iface_init));
+ 
++/* "ostree-<index>-<bootid>[<counter>].efi" */
++static char *
++_ostree_sdboot_type2_filename (guint index, const char *bootid, const char *counter)
++{
++  return g_strdup_printf ("ostree-%u-%s%s.efi", index, bootid, counter ?: "");
++}
++
++/* Parse "ostree-<index>-<bootid>[+L[-D]].efi" (boot ids contain no '+'); FALSE
++ * without an error for other names. */
++static gboolean
++_ostree_sdboot_parse_type2_filename (const char *name, guint *out_index, char **out_bootid,
++                                     char **out_counter)
++{
++  if (!g_str_has_prefix (name, "ostree-") || !g_str_has_suffix (name, ".efi"))
++    return FALSE;
++
++  const char *p = name + strlen ("ostree-");
++  const char *dash = strchr (p, '-');
++  if (!dash || dash == p)
++    return FALSE;
++  for (const char *q = p; q < dash; q++)
++    if (!g_ascii_isdigit (*q))
++      return FALSE;
++
++  g_autofree char *index_str = g_strndup (p, dash - p);
++  guint64 index;
++  if (!g_ascii_string_to_unsigned (index_str, 10, 0, G_MAXUINT, &index, NULL))
++    return FALSE;
++
++  const char *rest = dash + 1;                    /* "<bootid>[+L[-D]].efi" */
++  size_t rest_len = strlen (rest) - strlen (".efi");
++  const char *plus = memchr (rest, '+', rest_len);
++  size_t bootid_len = plus ? (size_t)(plus - rest) : rest_len;
++
++  g_autofree char *bootid = g_strndup (rest, bootid_len);
++  if (!_ostree_sysroot_validate_boot_id (bootid))
++    return FALSE;
++
++  if (out_index)
++    *out_index = (guint)index;
++  if (out_bootid)
++    *out_bootid = g_steal_pointer (&bootid);
++  if (out_counter)
++    *out_counter = plus ? g_strndup (plus, rest_len - bootid_len) : NULL;
++  return TRUE;
++}
++
+ static gboolean
+ _ostree_bootloader_sdboot_query (OstreeBootloader *bootloader,
+                                 gboolean         *out_is_active,
+@@ -64,6 +139,333 @@ _ostree_bootloader_sdboot_get_name (OstreeBootloader *bootloader)
+   return "systemd-boot";
+ }
+ 
++/* The copy made before the boot-directory swap; systemd-boot ignores dot files. */
++static char *
++sdboot_staged_filename (const char *bootid)
++{
++  return g_strdup_printf (".ostree-%s.staged", bootid);
++}
++
++static gboolean
++sdboot_parse_staged_filename (const char *name, char **out_bootid)
++{
++  const size_t len = strlen (name);
++  if (len <= strlen (".ostree-") + strlen (".staged") || !g_str_has_prefix (name, ".ostree-")
++      || !g_str_has_suffix (name, ".staged"))
++    return FALSE;
++  g_autofree char *bootid
++      = g_strndup (name + strlen (".ostree-"), len - strlen (".ostree-") - strlen (".staged"));
++  if (!_ostree_sysroot_validate_boot_id (bootid))
++    return FALSE;
++  *out_bootid = g_steal_pointer (&bootid);
++  return TRUE;
++}
++
++/* The boot counter of a new file, as in bootloader_entry_filename(). */
++static char *
++sdboot_seed_counter (OstreeRepo *repo, OstreeBootconfigParser *bootconfig)
++{
++  if (!repo->boot_counting)
++    return NULL;
++  if (!_ostree_bootconfig_parser_filename (bootconfig))
++    return g_strdup_printf ("+%u", repo->boot_counting);
++  guint64 left = ostree_bootconfig_parser_get_tries_left (bootconfig);
++  guint64 done = ostree_bootconfig_parser_get_tries_done (bootconfig);
++  if (!left && !done)
++    return NULL;
++  return g_strdup_printf ("+%" PRIu64 "-%" PRIu64, left, done);
++}
++
++/* The UKIs EFI/Linux should hold for @deployments, skipping staged ones. A deployment
++ * that is not a sealed UKI fails with @strict, and otherwise gives an empty plan with
++ * @out_complete FALSE. */
++static GPtrArray *
++sdboot_type2_plan (OstreeSysroot *sysroot, GPtrArray *deployments, gboolean strict,
++                   gboolean *out_complete, GError **error)
++{
++  OstreeRepo *repo = ostree_sysroot_repo (sysroot);
++  g_autoptr (GPtrArray) plan
++      = g_ptr_array_new_with_free_func ((GDestroyNotify)sdboot_publish_item_free);
++  *out_complete = TRUE;
++  for (guint i = 0; i < deployments->len; i++)
++    {
++      OstreeDeployment *deployment = deployments->pdata[i];
++      if (ostree_deployment_is_staged (deployment))
++        continue;
++      OstreeBootconfigParser *bootconfig = ostree_deployment_get_bootconfig (deployment);
++      const char *bootid
++          = bootconfig ? ostree_bootconfig_parser_get (bootconfig, "x-ostree-uki-boot-id") : NULL;
++      g_autofree char *tree_bootid = NULL;
++      g_autofree char *src = NULL;
++      g_autoptr (GError) local_error = NULL;
++      if (bootid
++          && !_ostree_sysroot_read_sealed_uki (sysroot, deployment, &tree_bootid, &src, NULL,
++                                               &local_error))
++        {
++          /* In cleanup, a tree we cannot read leaves EFI/Linux alone like any other mismatch. */
++          if (strict)
++            {
++              g_propagate_error (error, g_steal_pointer (&local_error));
++              return NULL;
++            }
++          g_clear_pointer (&src, g_free);
++        }
++      if (!src || g_strcmp0 (bootid, tree_bootid) != 0)
++        {
++          if (strict)
++            return glnx_null_throw (error,
++                                    "systemd-boot type-2 mode requires sealed UKI deployments");
++          *out_complete = FALSE;
++          g_ptr_array_set_size (plan, 0);
++          break;
++        }
++
++      SdbootPublishItem *item = g_new0 (SdbootPublishItem, 1);
++      item->bootid = g_strdup (bootid);
++      item->index = deployments->len - ostree_deployment_get_index (deployment);
++      item->src_relpath = g_steal_pointer (&src);
++      item->seed_counter = sdboot_seed_counter (repo, bootconfig);
++      g_ptr_array_add (plan, item);
++    }
++  return g_steal_pointer (&plan);
++}
++
++/* An existing EFI/Linux/ostree-*.efi file. */
++typedef struct
++{
++  char *name;
++  guint index;
++  char *counter; /* "+L[-D]" or NULL */
++} SdbootExisting;
++
++static void
++sdboot_existing_free (SdbootExisting *e)
++{
++  if (!e)
++    return;
++  g_free (e->name);
++  g_free (e->counter);
++  g_free (e);
++}
++
++static gboolean
++sdboot_unlink (int dfd, const char *name, GError **error)
++{
++  return ot_ensure_unlinked_at (dfd, name, error);
++}
++
++/* Bring EFI/Linux in line with @plan.
++ *
++ * With @stage_only (before the boot-directory swap), only copy the missing UKIs,
++ * under names the boot loader ignores, so a failure changes nothing it boots.
++ *
++ * Otherwise, delete the files of boot ids not in @plan, then rename each UKI for its
++ * index, keeping the boot counter that systemd-boot and systemd-bless-boot own; a
++ * staged copy replaces any older file of its boot id and gets the new-file counter.
++ * Each step is idempotent, so an interrupted run converges on the next one.
++ */
++static gboolean
++sdboot_type2_sync (OstreeSysroot *sysroot, GPtrArray *plan, gboolean stage_only,
++                   GCancellable *cancellable, GError **error)
++{
++  OstreeRepo *repo = ostree_sysroot_repo (sysroot);
++
++  if (plan->len > 0
++      && !glnx_shutil_mkdir_p_at (sysroot->boot_fd, sdboot_uki_dir, 0755, cancellable, error))
++    return FALSE;
++  glnx_autofd int efi_dfd = -1;
++  if (!ot_openat_ignore_enoent (sysroot->boot_fd, sdboot_uki_dir, &efi_dfd, error))
++    return FALSE;
++  if (efi_dfd < 0)
++    return TRUE;
++
++  g_autoptr (GHashTable) finals = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
++                                                          (GDestroyNotify)g_ptr_array_unref);
++  g_autoptr (GHashTable) staged = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
++  g_auto (GLnxDirFdIterator) dfd_iter = {
++    0,
++  };
++  if (!glnx_dirfd_iterator_init_at (efi_dfd, ".", FALSE, &dfd_iter, error))
++    return FALSE;
++  while (TRUE)
++    {
++      struct dirent *dent;
++      if (!glnx_dirfd_iterator_next_dent_ensure_dtype (&dfd_iter, &dent, cancellable, error))
++        return FALSE;
++      if (dent == NULL)
++        break;
++      if (dent->d_type != DT_REG)
++        continue;
++
++      guint idx;
++      g_autofree char *bootid = NULL;
++      g_autofree char *counter = NULL;
++      if (_ostree_sdboot_parse_type2_filename (dent->d_name, &idx, &bootid, &counter))
++        {
++          GPtrArray *list = g_hash_table_lookup (finals, bootid);
++          if (!list)
++            {
++              list = g_ptr_array_new_with_free_func ((GDestroyNotify)sdboot_existing_free);
++              g_hash_table_insert (finals, g_strdup (bootid), list);
++            }
++          SdbootExisting *e = g_new0 (SdbootExisting, 1);
++          e->name = g_strdup (dent->d_name);
++          e->index = idx;
++          e->counter = g_steal_pointer (&counter);
++          g_ptr_array_add (list, e);
++        }
++      else if (sdboot_parse_staged_filename (dent->d_name, &bootid))
++        g_hash_table_replace (staged, g_steal_pointer (&bootid), g_strdup (dent->d_name));
++      /* not ours */
++    }
++
++  if (stage_only)
++    {
++      for (guint i = 0; i < plan->len; i++)
++        {
++          SdbootPublishItem *item = plan->pdata[i];
++          GPtrArray *list = g_hash_table_lookup (finals, item->bootid);
++
++          /* A reused boot id can leave a different UKI behind; tell them apart by size. */
++          gboolean have = FALSE;
++          if (list)
++            {
++              struct stat src_st, dst_st;
++              SdbootExisting *e = list->pdata[0];
++              if (!glnx_fstatat (sysroot->sysroot_fd, item->src_relpath, &src_st, 0, error))
++                return FALSE;
++              if (!glnx_fstatat (efi_dfd, e->name, &dst_st, 0, error))
++                return FALSE;
++              have = src_st.st_size == dst_st.st_size;
++            }
++          if (have)
++            continue;
++
++          g_autofree char *dest = sdboot_staged_filename (item->bootid);
++          if (!sdboot_unlink (efi_dfd, dest, error))
++            return FALSE;
++          if (!_ostree_sysroot_install_into_boot (repo, NULL, sysroot->sysroot_fd,
++                                                  item->src_relpath, efi_dfd, dest, cancellable,
++                                                  error))
++            return FALSE;
++        }
++    }
++  else
++    {
++      g_autoptr (GHashTable) wanted = g_hash_table_new (g_str_hash, g_str_equal);
++      for (guint i = 0; i < plan->len; i++)
++        {
++          SdbootPublishItem *item = plan->pdata[i];
++          g_hash_table_add (wanted, item->bootid);
++        }
++
++      /* Removals first, so a removed deployment does not stay the default while the
++       * rest is renamed. */
++      GLNX_HASH_TABLE_FOREACH_KV (finals, const char *, bootid, GPtrArray *, list)
++        {
++          if (g_hash_table_contains (wanted, bootid))
++            continue;
++          for (guint j = 0; j < list->len; j++)
++            {
++              SdbootExisting *e = list->pdata[j];
++              if (!sdboot_unlink (efi_dfd, e->name, error))
++                return FALSE;
++            }
++        }
++      GLNX_HASH_TABLE_FOREACH_KV (staged, const char *, bootid, const char *, name)
++        {
++          if (!g_hash_table_contains (wanted, bootid) && !sdboot_unlink (efi_dfd, name, error))
++            return FALSE;
++        }
++
++      for (guint i = 0; i < plan->len; i++)
++        {
++          SdbootPublishItem *item = plan->pdata[i];
++          GPtrArray *list = g_hash_table_lookup (finals, item->bootid);
++          const char *staged_name = g_hash_table_lookup (staged, item->bootid);
++          g_autofree char *dest = NULL;
++
++          if (staged_name)
++            {
++              dest = _ostree_sdboot_type2_filename (item->index, item->bootid,
++                                                    item->seed_counter);
++              if (!glnx_renameat (efi_dfd, staged_name, efi_dfd, dest, error))
++                return FALSE;
++            }
++          else if (list)
++            {
++              /* Prefer the file at the wanted index, then a blessed (counter-free) one. */
++              SdbootExisting *chosen = list->pdata[0];
++              for (guint j = 0; j < list->len; j++)
++                {
++                  SdbootExisting *e = list->pdata[j];
++                  if (e->index == item->index)
++                    {
++                      chosen = e;
++                      break;
++                    }
++                  if (!e->counter)
++                    chosen = e;
++                }
++              dest = _ostree_sdboot_type2_filename (item->index, item->bootid, chosen->counter);
++              if (!g_str_equal (chosen->name, dest)
++                  && !glnx_renameat (efi_dfd, chosen->name, efi_dfd, dest, error))
++                return FALSE;
++            }
++          else
++            {
++              /* Nothing staged, e.g. the files were removed by hand. */
++              dest = _ostree_sdboot_type2_filename (item->index, item->bootid,
++                                                    item->seed_counter);
++              if (!_ostree_sysroot_install_into_boot (repo, NULL, sysroot->sysroot_fd,
++                                                      item->src_relpath, efi_dfd, dest,
++                                                      cancellable, error))
++                return FALSE;
++            }
++
++          /* Drop any other copy of this boot id. */
++          for (guint j = 0; list && j < list->len; j++)
++            {
++              SdbootExisting *e = list->pdata[j];
++              if (!g_str_equal (e->name, dest) && !sdboot_unlink (efi_dfd, e->name, error))
++                return FALSE;
++            }
++        }
++    }
++
++  if (syncfs (efi_dfd) != 0)
++    return glnx_throw_errno_prefix (error, "syncfs(EFI/Linux)");
++  return TRUE;
++}
++
++/* For the sysroot cleanup: reconcile EFI/Linux with the committed deployments. This
++ * follows the committed layout rather than sysroot.sd-boot-type2, which only applies
++ * from the next boot-directory swap; a type-1 layout gets an empty plan. */
++gboolean
++_ostree_sdboot_type2_cleanup (OstreeSysroot *sysroot, GCancellable *cancellable, GError **error)
++{
++  if (sysroot->boot_fd < 0)
++    return TRUE;
++
++  if (!glnx_fstatat_allow_noent (sysroot->boot_fd, "loader/entries.ostree", NULL, 0, error))
++    return FALSE;
++  const gboolean committed_type2 = errno == 0;
++
++  g_autoptr (GPtrArray) plan = NULL;
++  if (committed_type2)
++    {
++      gboolean complete;
++      plan = sdboot_type2_plan (sysroot, sysroot->deployments, FALSE, &complete, error);
++      if (!plan)
++        return FALSE;
++      if (!complete)
++        return TRUE;
++    }
++  else
++    plan = g_ptr_array_new ();
++  return sdboot_type2_sync (sysroot, plan, FALSE, cancellable, error);
++}
++
+ static gboolean
+ _ostree_bootloader_sdboot_write_config (OstreeBootloader *bootloader,
+                                        int               new_bootversion,
+@@ -72,6 +474,9 @@ _ostree_bootloader_sdboot_write_config (OstreeBootloader *bootloader,
+                                        GError          **error)
+ {
+   OstreeBootloaderSdboot *self = OSTREE_BOOTLOADER_SDBOOT (bootloader);
++  OstreeRepo *repo = ostree_sysroot_repo (self->sysroot);
++
++  g_clear_pointer (&self->pending, g_ptr_array_unref);
+ 
+   /* This should follow the symbolic link to the new bootversion. */
+   g_autofree char *config_contents =
+@@ -80,13 +485,80 @@ _ostree_bootloader_sdboot_write_config (OstreeBootloader *bootloader,
+   if (!config_contents)
+     return FALSE;
+ 
++  /* ostree orders its type-2 entries by file name; keep another .efi that sorts higher
++   * from becoming the default, unless the image sets its own default. */
++  const char *new_contents = config_contents;
++  g_autofree char *amended_config = NULL;
++  if (repo->sdboot_type2)
++    {
++      gboolean has_default = FALSE;
++      g_auto (GStrv) lines = g_strsplit (config_contents, "\n", -1);
++      for (char **it = lines; *it; it++)
++        {
++          const char *line = g_strchug (*it);
++          if (g_str_has_prefix (line, "default") && g_ascii_isspace (line[strlen ("default")]))
++            {
++              has_default = TRUE;
++              break;
++            }
++        }
++      if (!has_default)
++        {
++          amended_config = g_strconcat (config_contents,
++                                        g_str_has_suffix (config_contents, "\n") ? "" : "\n",
++                                        sdboot_default_line, "\n", NULL);
++          new_contents = amended_config;
++        }
++    }
++
+   g_autofree char *new_config_path = g_strdup_printf ("boot/loader.%d/loader.conf", new_bootversion);
+   if (!glnx_file_replace_contents_at (self->sysroot->sysroot_fd, new_config_path,
+-                                      (guint8*)config_contents, strlen (config_contents),
++                                      (guint8*)new_contents, strlen (new_contents),
+                                       GLNX_FILE_REPLACE_DATASYNC_NEW,
+                                       cancellable, error))
+     return FALSE;
+ 
++  if (!repo->sdboot_type2)
++    return TRUE;
++
++  /* Copy the UKIs before the boot-directory swap, so a failure (e.g. a full ESP)
++   * changes nothing the boot loader uses; post_bls_sync only renames and deletes. */
++  gboolean complete;
++  g_autoptr (GPtrArray) plan
++      = sdboot_type2_plan (self->sysroot, new_deployments, TRUE, &complete, error);
++  if (!plan)
++    return FALSE;
++  if (!_ostree_sysroot_ensure_boot_fd (self->sysroot, error))
++    return FALSE;
++  if (!sdboot_type2_sync (self->sysroot, plan, TRUE, cancellable, error))
++    return FALSE;
++
++  self->pending = g_steal_pointer (&plan);
++  return TRUE;
++}
++
++static gboolean
++_ostree_bootloader_sdboot_post_bls_sync (OstreeBootloader *bootloader, int bootversion,
++                                         GCancellable *cancellable, GError **error)
++{
++  OstreeBootloaderSdboot *self = OSTREE_BOOTLOADER_SDBOOT (bootloader);
++  OstreeRepo *repo = ostree_sysroot_repo (self->sysroot);
++
++  if (!_ostree_sysroot_ensure_boot_fd (self->sysroot, error))
++    return FALSE;
++
++  /* Back on type-1: remove the files of an earlier type-2 layout. */
++  if (!repo->sdboot_type2)
++    {
++      g_autoptr (GPtrArray) none = g_ptr_array_new ();
++      return sdboot_type2_sync (self->sysroot, none, FALSE, cancellable, error);
++    }
++  if (!self->pending)
++    return TRUE;
++  if (!sdboot_type2_sync (self->sysroot, self->pending, FALSE, cancellable, error))
++    return FALSE;
++
++  g_clear_pointer (&self->pending, g_ptr_array_unref);
+   return TRUE;
+ }
+ 
+@@ -96,6 +568,7 @@ _ostree_bootloader_sdboot_finalize (GObject *object)
+   OstreeBootloaderSdboot *self = OSTREE_BOOTLOADER_SDBOOT (object);
+ 
+   g_clear_object (&self->sysroot);
++  g_clear_pointer (&self->pending, g_ptr_array_unref);
+ 
+   G_OBJECT_CLASS (_ostree_bootloader_sdboot_parent_class)->finalize (object);
+ }
+@@ -111,6 +584,7 @@ _ostree_bootloader_sdboot_bootloader_iface_init (OstreeBootloaderInterface *ifac
+   iface->query = _ostree_bootloader_sdboot_query;
+   iface->get_name = _ostree_bootloader_sdboot_get_name;
+   iface->write_config = _ostree_bootloader_sdboot_write_config;
++  iface->post_bls_sync = _ostree_bootloader_sdboot_post_bls_sync;
+ }
+ 
+ void
+diff --git a/src/libostree/ostree-impl-system-generator.c b/src/libostree/ostree-impl-system-generator.c
+index ab648880..10031dff 100644
+--- a/src/libostree/ostree-impl-system-generator.c
++++ b/src/libostree/ostree-impl-system-generator.c
+@@ -400,8 +400,13 @@ fstab_generator (const char *ostree_target, const bool is_aboot, const char *nor
+       if (!_ostree_sysroot_parse_bootlink_aboot (ostree_target, &stateroot, error))
+         return glnx_prefix_error (error, "Parsing aboot stateroot");
+     }
+-  else if (!_ostree_sysroot_parse_bootlink (ostree_target, NULL, &stateroot, NULL, NULL, error))
+-    return glnx_prefix_error (error, "Parsing stateroot");
++  else if (!_ostree_sysroot_parse_bootlink (ostree_target, NULL, &stateroot, NULL, NULL, NULL))
++    {
++      /* Or a sealed UKI selector, /ostree/root.BOOTID, which resolves to the
++       * deployment like the aboot slot links. */
++      if (!_ostree_sysroot_parse_bootlink_aboot (ostree_target, &stateroot, error))
++        return glnx_prefix_error (error, "Parsing stateroot");
++    }
+ 
+   /* Load /etc/fstab if it exists, and look for a /var mount */
+   gboolean found_var_mnt = FALSE;
+diff --git a/src/libostree/ostree-repo-private.h b/src/libostree/ostree-repo-private.h
+index 50d7f00f..42d92a8e 100644
+--- a/src/libostree/ostree-repo-private.h
++++ b/src/libostree/ostree-repo-private.h
+@@ -253,6 +253,7 @@ struct OstreeRepo
+       *bls_append_values;     /* Parsed key-values from bls-append-except-default key in config. */
+   gboolean enable_bootprefix; /* If true, prepend bootloader entries with /boot */
+   guint boot_counting;
++  gboolean sdboot_type2; /* sysroot.sd-boot-type2 */
+ 
+   OstreeRepo *parent_repo;
+ };
+diff --git a/src/libostree/ostree-repo.c b/src/libostree/ostree-repo.c
+index 8acbbe5f..a4deddb8 100644
+--- a/src/libostree/ostree-repo.c
++++ b/src/libostree/ostree-repo.c
+@@ -3391,6 +3391,10 @@ reload_sysroot_config (OstreeRepo *self, GCancellable *cancellable, GError **err
+     return glnx_prefix_error (error, "Parsing sysroot.boot-counting-tries");
+   self->boot_counting = (guint)v;
+ 
++  if (!ot_keyfile_get_boolean_with_default (self->config, "sysroot", "sd-boot-type2", FALSE,
++                                            &self->sdboot_type2, error))
++    return FALSE;
++
+   g_autofree char *bootloader = NULL;
+ 
+   if (!ot_keyfile_get_value_with_default_group_optional (self->config, "sysroot", "bootloader",
+diff --git a/src/libostree/ostree-sysroot-cleanup.c b/src/libostree/ostree-sysroot-cleanup.c
+index daa4212d..e6b7c68f 100644
+--- a/src/libostree/ostree-sysroot-cleanup.c
++++ b/src/libostree/ostree-sysroot-cleanup.c
+@@ -309,6 +309,45 @@ cleanup_old_deployments (OstreeSysroot *self, GCancellable *cancellable, GError
+   return TRUE;
+ }
+ 
++/* Remove the /ostree/root.BOOTID selectors left dangling by cleanup_old_deployments(). */
++static gboolean
++cleanup_root_selector_links (OstreeSysroot *self, GCancellable *cancellable, GError **error)
++{
++  g_auto (GLnxDirFdIterator) dfd_iter = {
++    0,
++  };
++  gboolean exists;
++  if (!ot_dfd_iter_init_allow_noent (self->sysroot_fd, "ostree", &dfd_iter, &exists, error))
++    return FALSE;
++  if (!exists)
++    return TRUE;
++
++  while (TRUE)
++    {
++      struct dirent *dent;
++
++      if (!glnx_dirfd_iterator_next_dent_ensure_dtype (&dfd_iter, &dent, cancellable, error))
++        return FALSE;
++      if (dent == NULL)
++        break;
++
++      if (dent->d_type != DT_LNK || !g_str_has_prefix (dent->d_name, "root.")
++          || !_ostree_sysroot_validate_boot_id (dent->d_name + strlen ("root.")))
++        continue;
++
++      /* Only links whose target is gone. */
++      struct stat stbuf;
++      if (TEMP_FAILURE_RETRY (fstatat (dfd_iter.fd, dent->d_name, &stbuf, 0)) == 0
++          || errno != ENOENT)
++        continue;
++
++      if (!glnx_unlinkat (dfd_iter.fd, dent->d_name, 0, error))
++        return FALSE;
++    }
++
++  return TRUE;
++}
++
+ /* This function deletes any files in the bootfs unreferenced by the active
+  * bootloader configuration.
+  */
+@@ -320,14 +359,28 @@ _ostree_sysroot_cleanup_bootfs (OstreeSysroot *self, GCancellable *cancellable,
+       = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+   g_autoptr (GHashTable) active_overlay_initrds
+       = g_hash_table_new (g_str_hash, g_str_equal); /* borrows from deployment's bootconfig */
++  /* Only a committed type-2 layout drops bootcsum directories: a write edits the
++   * bootconfigs in memory before anything is committed. */
++  gboolean committed_type2 = FALSE;
++  if (self->boot_fd >= 0)
++    {
++      if (!glnx_fstatat_allow_noent (self->boot_fd, "loader/entries.ostree", NULL, 0, error))
++        return FALSE;
++      committed_type2 = errno == 0;
++    }
+   for (guint i = 0; i < self->deployments->len; i++)
+     {
+       OstreeDeployment *deployment = self->deployments->pdata[i];
++      OstreeBootconfigParser *bootconfig = ostree_deployment_get_bootconfig (deployment);
++      /* A type-2 sealed UKI entry has no "uki" key: its UKI lives only in EFI/Linux. */
++      if (committed_type2 && !ostree_deployment_is_staged (deployment) && bootconfig
++          && ostree_bootconfig_parser_get (bootconfig, "x-ostree-uki-boot-id")
++          && !ostree_bootconfig_parser_get (bootconfig, "uki"))
++        continue;
+       char *bootcsum = g_strdup (ostree_deployment_get_bootcsum (deployment));
+       /* Transfer ownership */
+       g_hash_table_replace (active_boot_checksums, bootcsum, bootcsum);
+ 
+-      OstreeBootconfigParser *bootconfig = ostree_deployment_get_bootconfig (deployment);
+       char **initrds = ostree_bootconfig_parser_get_overlay_initrds (bootconfig);
+       for (char **it = initrds; it && *it; it++)
+         g_hash_table_add (active_overlay_initrds, (char *)glnx_basename (*it));
+@@ -574,9 +627,16 @@ _ostree_sysroot_cleanup_internal (OstreeSysroot *self, gboolean do_prune_repo,
+   if (!cleanup_other_bootversions (self, cancellable, error))
+     return glnx_prefix_error (error, "Cleaning bootversions");
+ 
++  /* Before the deployments go, so a boot entry never outlives its root. */
++  if (!_ostree_sdboot_type2_cleanup (self, cancellable, error))
++    return glnx_prefix_error (error, "Cleaning EFI/Linux");
++
+   if (!cleanup_old_deployments (self, cancellable, error))
+     return glnx_prefix_error (error, "Cleaning deployments");
+ 
++  if (!cleanup_root_selector_links (self, cancellable, error))
++    return glnx_prefix_error (error, "Cleaning root selector links");
++
+   if (!_ostree_sysroot_cleanup_bootfs (self, cancellable, error))
+     return glnx_prefix_error (error, "Cleaning bootfs");
+ 
+diff --git a/src/libostree/ostree-sysroot-deploy.c b/src/libostree/ostree-sysroot-deploy.c
+index 88c25013..d8318804 100644
+--- a/src/libostree/ostree-sysroot-deploy.c
++++ b/src/libostree/ostree-sysroot-deploy.c
+@@ -118,7 +118,9 @@ install_into_boot (OstreeRepo *repo, OstreeSePolicy *sepolicy, int src_dfd, cons
+ {
+   if (linkat (src_dfd, src_subpath, dest_dfd, dest_subpath, 0) == 0)
+     return TRUE; /* Note early return */
+-  if (!G_IN_SET (errno, EMLINK, EXDEV))
++  /* vfat, the usual ESP, has no hard links and fails with EPERM even within one
++   * filesystem. */
++  if (!G_IN_SET (errno, EMLINK, EXDEV, EPERM, EOPNOTSUPP))
+     return glnx_throw_errno_prefix (error, "linkat(%s)", dest_subpath);
+ 
+   /* Otherwise, copy */
+@@ -184,6 +186,15 @@ install_into_boot (OstreeRepo *repo, OstreeSePolicy *sepolicy, int src_dfd, cons
+   return TRUE;
+ }
+ 
++gboolean
++_ostree_sysroot_install_into_boot (OstreeRepo *repo, OstreeSePolicy *sepolicy, int src_dfd,
++                                   const char *src_subpath, int dest_dfd, const char *dest_subpath,
++                                   GCancellable *cancellable, GError **error)
++{
++  return install_into_boot (repo, sepolicy, src_dfd, src_subpath, dest_dfd, dest_subpath,
++                            cancellable, error);
++}
++
+ /* Copy ownership, mode, and xattrs from source directory to destination */
+ static gboolean
+ dirfd_copy_attributes_and_xattrs (int src_parent_dfd, const char *src_name, int src_dfd,
+@@ -1060,6 +1071,7 @@ typedef struct
+   char *aboot_namever;
+   char *uki_srcpath;
+   char *uki_namever;
++  char *uki_boot_id;
+   char *bootcsum;
+ } OstreeKernelLayout;
+ static void
+@@ -1078,6 +1090,7 @@ _ostree_kernel_layout_free (OstreeKernelLayout *layout)
+   g_free (layout->aboot_namever);
+   g_free (layout->uki_srcpath);
+   g_free (layout->uki_namever);
++  g_free (layout->uki_boot_id);
+   g_free (layout->bootcsum);
+   g_free (layout);
+ }
+@@ -1091,6 +1104,23 @@ _ostree_kernel_layout_new (void)
+   return ret;
+ }
+ 
++/* A boot id goes into a kernel argument, a symlink and an ESP file name, so keep it
++ * short and lowercase (systemd-boot lowercases ids, vfat ignores case). "a" and "b"
++ * are the aboot slot links, and ".tmp" is the suffix symlink_at_replace() uses. */
++gboolean
++_ostree_sysroot_validate_boot_id (const char *boot_id)
++{
++  if (!boot_id || !*boot_id || strlen (boot_id) > 64 || g_str_equal (boot_id, "a")
++      || g_str_equal (boot_id, "b") || g_str_has_suffix (boot_id, ".tmp"))
++    return FALSE;
++  for (const char *p = boot_id; *p; p++)
++    {
++      if (!g_ascii_islower (*p) && !g_ascii_isdigit (*p) && *p != '.' && *p != '_' && *p != '-')
++        return FALSE;
++    }
++  return TRUE;
++}
++
+ /* See get_kernel_from_tree() below */
+ static gboolean
+ get_kernel_from_tree_usrlib_modules (OstreeSysroot *sysroot, int deployment_dfd,
+@@ -1266,6 +1296,25 @@ get_kernel_from_tree_usrlib_modules (OstreeSysroot *sysroot, int deployment_dfd,
+     }
+   glnx_close_fd (&fd);
+ 
++  /* A sealed UKI selects its deployment with ostree=/ostree/root.BOOTID; the tree
++   * ships BOOTID next to it. */
++  if (ret_layout->uki_srcpath != NULL)
++    {
++      if (!glnx_fstatat_allow_noent (ret_layout->boot_dfd, "ostree-boot-id", NULL, 0, error))
++        return FALSE;
++      if (errno == 0)
++        {
++          g_autofree char *boot_id = glnx_file_get_contents_utf8_at (
++              ret_layout->boot_dfd, "ostree-boot-id", NULL, cancellable, error);
++          if (boot_id == NULL)
++            return FALSE;
++          g_strstrip (boot_id);
++          if (!_ostree_sysroot_validate_boot_id (boot_id))
++            return glnx_throw (error, "Invalid ostree-boot-id '%s'", boot_id);
++          ret_layout->uki_boot_id = g_steal_pointer (&boot_id);
++        }
++    }
++
+   /* And finally, look for any HMAC file. This is needed for FIPS mode on some distros. */
+   if (!glnx_fstatat_allow_noent (ret_layout->boot_dfd, ".vmlinuz.hmac", NULL, 0, error))
+     return FALSE;
+@@ -1800,6 +1849,16 @@ parse_os_release (const char *contents, const char *split)
+   return ret;
+ }
+ 
++/* Target of the /ostree/root.BOOTID selector, relative to /ostree like the aboot
++ * slot links (_ostree_sysroot_parse_bootlink_aboot() parses it). */
++static char *
++sealed_selector_target (OstreeDeployment *deployment)
++{
++  return g_strdup_printf ("deploy/%s/deploy/%s.%d", ostree_deployment_get_osname (deployment),
++                          ostree_deployment_get_csum (deployment),
++                          ostree_deployment_get_deployserial (deployment));
++}
++
+ /* Generate the filename we will use in /boot/loader/entries for this deployment.
+  * The provided n_deployments should be the total number of target deployments (which
+  * might be different from the cached value in the sysroot).
+@@ -1871,29 +1930,45 @@ install_deployment_kernel (OstreeSysroot *sysroot, int new_bootversion,
+   if (!_ostree_sysroot_ensure_boot_fd (sysroot, error))
+     return FALSE;
+ 
++  OstreeRepo *repo = ostree_sysroot_repo (sysroot);
++
+   const char *osname = ostree_deployment_get_osname (deployment);
+   const char *bootcsum = ostree_deployment_get_bootcsum (deployment);
+   g_autofree char *bootcsumdir = g_strdup_printf ("ostree/%s-%s", osname, bootcsum);
+-  g_autofree char *bootconfdir = g_strdup_printf ("loader.%d/entries", new_bootversion);
+-
+-  if (!glnx_shutil_mkdir_p_at (sysroot->boot_fd, bootcsumdir, 0775, cancellable, error))
+-    return FALSE;
++  /* In type-2 mode the entries are bookkeeping only, kept where the boot loader
++   * does not look. */
++  g_autofree char *bootconfdir
++      = g_strdup_printf (repo->sdboot_type2 ? "loader.%d/entries.ostree" : "loader.%d/entries",
++                         new_bootversion);
+ 
++  /* If we're updating an old loader entry that doesn't use uki, keep it the way it was */
++  gboolean uki = kernel_layout->uki_srcpath && !ostree_bootconfig_parser_get (bootconfig, "linux");
++  /* A sealed UKI's embedded command line selects the deployment through the fixed
++   * ostree=/ostree/root.BOOTID; keep kernel arguments out of the entry. */
++  gboolean sealed = uki && kernel_layout->uki_boot_id != NULL;
++  if (repo->sdboot_type2 && !sealed)
++    return glnx_throw (error,
++                       "sysroot.sd-boot-type2 requires sealed UKI deployments "
++                       "(uki.efi with an ostree-boot-id)");
++
++  /* In type-2 mode the UKI goes from the deployment straight to EFI/Linux, so nothing
++   * is installed here; an empty bootcsum directory would also trip the early prune. */
+   glnx_autofd int bootcsum_dfd = -1;
+-  if (!glnx_opendirat (sysroot->boot_fd, bootcsumdir, TRUE, &bootcsum_dfd, error))
+-    return FALSE;
++  if (!repo->sdboot_type2)
++    {
++      if (!glnx_shutil_mkdir_p_at (sysroot->boot_fd, bootcsumdir, 0775, cancellable, error))
++        return FALSE;
++      if (!glnx_opendirat (sysroot->boot_fd, bootcsumdir, TRUE, &bootcsum_dfd, error))
++        return FALSE;
++    }
+ 
+   if (!glnx_shutil_mkdir_p_at (sysroot->boot_fd, bootconfdir, 0775, cancellable, error))
+     return FALSE;
+ 
+-  OstreeRepo *repo = ostree_sysroot_repo (sysroot);
+-
+   const char *bootprefix = repo->enable_bootprefix ? "/boot/" : "/";
+ 
+   struct stat stbuf;
+-  /* If we're updating an old loader entry that doesn't use uki, keep it the way it was */
+-  gboolean uki = kernel_layout->uki_srcpath && !ostree_bootconfig_parser_get (bootconfig, "linux");
+-  if (uki)
++  if (uki && !repo->sdboot_type2)
+     {
+       g_assert (kernel_layout->uki_namever);
+       if (!glnx_fstatat_allow_noent (bootcsum_dfd, kernel_layout->uki_namever, &stbuf, 0,
+@@ -1908,6 +1983,18 @@ install_deployment_kernel (OstreeSysroot *sysroot, int new_bootversion,
+         }
+     }
+ 
++  if (sealed)
++    {
++      g_autofree char *selector_name = g_strdup_printf ("root.%s", kernel_layout->uki_boot_id);
++      g_autofree char *selector_target = sealed_selector_target (deployment);
++      glnx_autofd int ostree_dfd = -1;
++      if (!glnx_opendirat (sysroot->sysroot_fd, "ostree", TRUE, &ostree_dfd, error))
++        return FALSE;
++      /* check_sealed_boot_ids() makes sure this never moves a live selector. */
++      if (!symlink_at_replace (selector_target, ostree_dfd, selector_name, cancellable, error))
++        return FALSE;
++    }
++
+   /* Install (hardlink/copy) the kernel into /boot/ostree/osname-${bootcsum} if
+    * it doesn't exist already.
+    */
+@@ -2183,21 +2270,54 @@ install_deployment_kernel (OstreeSysroot *sysroot, int new_bootversion,
+       ostree_bootconfig_parser_set (bootconfig, "fdtdir", dt_boot_relpath);
+     }
+ 
+-  if (uki)
++  if (uki && !repo->sdboot_type2)
+     {
+       g_autofree char *boot_relpath
+           = g_strconcat (bootprefix, bootcsumdir, "/", kernel_layout->uki_namever, NULL);
+       ostree_bootconfig_parser_set (bootconfig, "uki", boot_relpath);
+     }
++  else if (uki)
++    ostree_bootconfig_parser_set (bootconfig, "uki", NULL);
+ 
+   /* Note this is parsed in ostree-impl-system-generator.c */
+-  g_autofree char *ostree_kernel_arg
+-      = g_strdup_printf ("ostree=/ostree/boot.%d/%s/%s/%d", new_bootversion, osname, bootcsum,
+-                         ostree_deployment_get_bootserial (deployment));
+-  ostree_kernel_args_replace_take (kargs, g_steal_pointer (&ostree_kernel_arg));
++  g_autofree char *bootlink = g_strdup_printf ("/ostree/boot.%d/%s/%s/%d", new_bootversion,
++                                               osname, bootcsum,
++                                               ostree_deployment_get_bootserial (deployment));
++  /* Marks the entry as sealed; the type-2 code finds the UKI by it. */
++  ostree_bootconfig_parser_set (bootconfig, "x-ostree-uki-boot-id",
++                                sealed ? kernel_layout->uki_boot_id : NULL);
++  ostree_bootconfig_parser_set (bootconfig, "x-ostree-bootlink", NULL);
++  g_autofree char *ostree_kernel_arg = g_strconcat ("ostree=", bootlink, NULL);
++  if (sealed)
++    {
++      /* The other kernel arguments are dropped: only the embedded command line is used. */
++      (void)ostree_kernel_args_delete_key_entry (kargs, "ostree", NULL);
++      g_autofree char *ignored = ostree_kernel_args_to_string (kargs);
++      if (*ignored)
++        ot_journal_print (LOG_INFO,
++                          "Ignoring kernel arguments of sealed UKI deployment %s.%d: %s",
++                          ostree_deployment_get_csum (deployment),
++                          ostree_deployment_get_deployserial (deployment), ignored);
++    }
++  if (sealed && !repo->sdboot_type2)
++    {
++      /* Without options systemd-stub uses the embedded .cmdline even when Secure
++       * Boot is off; keep the bootlink in a vendor key instead. */
++      ostree_bootconfig_parser_set (bootconfig, "options", NULL);
++      ostree_bootconfig_parser_set (bootconfig, "x-ostree-bootlink", bootlink);
++    }
++  else if (sealed)
++    {
++      /* Not read by the boot loader; the bootlink stays for readers of "options". */
++      ostree_bootconfig_parser_set (bootconfig, "options", ostree_kernel_arg);
++    }
++  else
++    {
++      ostree_kernel_args_replace_take (kargs, g_steal_pointer (&ostree_kernel_arg));
+ 
+-  g_autofree char *options_key = ostree_kernel_args_to_string (kargs);
+-  ostree_bootconfig_parser_set (bootconfig, "options", options_key);
++      g_autofree char *options_key = ostree_kernel_args_to_string (kargs);
++      ostree_bootconfig_parser_set (bootconfig, "options", options_key);
++    }
+ 
+   /* Only append to this BLS config if:
+    * - this is not the default deployment
+@@ -2406,6 +2526,149 @@ get_deployment_nonostree_kargs (OstreeDeployment *deployment)
+   return ostree_kernel_args_to_string (kargs);
+ }
+ 
++/* Find a sealed UKI in @deployment: the boot id it ships next to its uki.efi, or NULL,
++ * and optionally that uki.efi relative to the sysroot fd. */
++gboolean
++_ostree_sysroot_read_sealed_uki (OstreeSysroot *self, OstreeDeployment *deployment,
++                                 char **out_boot_id, char **out_uki_relpath,
++                                 GCancellable *cancellable, GError **error)
++{
++  g_autofree char *path = ostree_sysroot_get_deployment_dirpath (self, deployment);
++  g_autofree char *modules = g_build_filename (path, "usr/lib/modules", NULL);
++  g_auto (GLnxDirFdIterator) dfd_iter = {
++    0,
++  };
++  gboolean exists;
++  if (!ot_dfd_iter_init_allow_noent (self->sysroot_fd, modules, &dfd_iter, &exists, error))
++    return FALSE;
++  while (exists)
++    {
++      struct dirent *dent;
++      if (!glnx_dirfd_iterator_next_dent_ensure_dtype (&dfd_iter, &dent, cancellable, error))
++        return FALSE;
++      if (dent == NULL)
++        break;
++      if (dent->d_type != DT_DIR)
++        continue;
++      g_autofree char *boot_id_path = g_build_filename (dent->d_name, "ostree-boot-id", NULL);
++      g_autofree char *uki_path = g_build_filename (dent->d_name, "uki.efi", NULL);
++      if (!glnx_fstatat_allow_noent (dfd_iter.fd, uki_path, NULL, 0, error))
++        return FALSE;
++      if (errno == ENOENT)
++        continue;
++      if (!glnx_fstatat_allow_noent (dfd_iter.fd, boot_id_path, NULL, 0, error))
++        return FALSE;
++      if (errno == ENOENT)
++        continue;
++      g_autofree char *boot_id
++          = glnx_file_get_contents_utf8_at (dfd_iter.fd, boot_id_path, NULL, cancellable, error);
++      if (!boot_id)
++        return FALSE;
++      g_strstrip (boot_id);
++      if (!_ostree_sysroot_validate_boot_id (boot_id))
++        return glnx_throw (error, "Invalid ostree-boot-id '%s'", boot_id);
++      *out_boot_id = g_steal_pointer (&boot_id);
++      if (out_uki_relpath)
++        *out_uki_relpath = g_build_filename (modules, uki_path, NULL);
++      return TRUE;
++    }
++  *out_boot_id = NULL;
++  if (out_uki_relpath)
++    *out_uki_relpath = NULL;
++  return TRUE;
++}
++
++/* Listed in the current boot loader configuration, unlike a new or staged one. */
++static gboolean
++deployment_is_committed (OstreeSysroot *self, OstreeDeployment *deployment)
++{
++  for (guint i = 0; self->deployments && i < self->deployments->len; i++)
++    {
++      OstreeDeployment *committed = self->deployments->pdata[i];
++      if (!ostree_deployment_is_staged (committed)
++          && ostree_deployment_equal (committed, deployment))
++        return TRUE;
++    }
++  return FALSE;
++}
++
++static void
++add_boot_id_owner (GHashTable *owners, const char *boot_id, OstreeDeployment *deployment)
++{
++  GPtrArray *list = g_hash_table_lookup (owners, boot_id);
++  if (!list)
++    {
++      list = g_ptr_array_new ();
++      g_hash_table_insert (owners, g_strdup (boot_id), list);
++    }
++  for (guint i = 0; i < list->len; i++)
++    if (ostree_deployment_equal (list->pdata[i], deployment))
++      return;
++  g_ptr_array_add (list, deployment);
++}
++
++/* A sealed UKI's selector must not move while its deployment is committed, so refuse
++ * giving a boot id to a second deployment, counting committed ones even when they are
++ * being dropped. Problems among committed deployments alone predate this transaction
++ * and are allowed. Records each new deployment's boot id in its bootconfig. */
++static gboolean
++check_sealed_boot_ids (OstreeSysroot *self, GPtrArray *new_deployments,
++                       GCancellable *cancellable, GError **error)
++{
++  g_autoptr (GHashTable) owners = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
++                                                         (GDestroyNotify)g_ptr_array_unref);
++  GPtrArray *lists[] = { new_deployments, self->deployments };
++  for (guint l = 0; l < G_N_ELEMENTS (lists); l++)
++    {
++      for (guint i = 0; lists[l] && i < lists[l]->len; i++)
++        {
++          OstreeDeployment *deployment = lists[l]->pdata[i];
++          /* A staged deployment gets its selector when it is written. */
++          if (l == 1 && ostree_deployment_is_staged (deployment))
++            continue;
++          const gboolean committed = deployment_is_committed (self, deployment);
++          g_autofree char *boot_id = NULL;
++          g_autoptr (GError) local_error = NULL;
++          if (!_ostree_sysroot_read_sealed_uki (self, deployment, &boot_id, NULL, cancellable,
++                                                &local_error))
++            {
++              if (!committed)
++                {
++                  g_propagate_error (error, g_steal_pointer (&local_error));
++                  return FALSE;
++                }
++              boot_id = NULL;
++            }
++          if (l == 0)
++            ostree_bootconfig_parser_set (ostree_deployment_get_bootconfig (deployment),
++                                          "x-ostree-uki-boot-id", boot_id);
++          if (boot_id)
++            add_boot_id_owner (owners, boot_id, deployment);
++        }
++    }
++
++  GLNX_HASH_TABLE_FOREACH_KV (owners, const char *, boot_id, GPtrArray *, list)
++    {
++      if (list->len < 2)
++        continue;
++      OstreeDeployment *introduced = NULL;
++      for (guint i = 0; i < list->len && !introduced; i++)
++        if (!deployment_is_committed (self, list->pdata[i]))
++          introduced = list->pdata[i];
++      if (!introduced)
++        continue;
++      OstreeDeployment *other = list->pdata[0] == introduced ? list->pdata[1] : list->pdata[0];
++      return glnx_throw (error,
++                         "Deployments %s.%d and %s.%d share sealed UKI boot id '%s'; "
++                         "each sealed UKI needs its own boot id",
++                         ostree_deployment_get_csum (introduced),
++                         ostree_deployment_get_deployserial (introduced),
++                         ostree_deployment_get_csum (other),
++                         ostree_deployment_get_deployserial (other), boot_id);
++    }
++  return TRUE;
++}
++
+ static char *
+ get_deployment_ostree_version (OstreeRepo *repo, OstreeDeployment *deployment)
+ {
+@@ -2450,6 +2713,14 @@ deployment_bootconfigs_equal (OstreeRepo *repo, OstreeDeployment *a, OstreeDeplo
+   if (strcmp (a_boot_options_without_ostree, b_boot_options_without_ostree) != 0)
+     return FALSE;
+ 
++  /* same sealed UKI boot id? */
++  if (g_strcmp0 (ostree_bootconfig_parser_get (ostree_deployment_get_bootconfig (a),
++                                               "x-ostree-uki-boot-id"),
++                 ostree_bootconfig_parser_get (ostree_deployment_get_bootconfig (b),
++                                               "x-ostree-uki-boot-id"))
++      != 0)
++    return FALSE;
++
+   /* same ostree version? this is just for the menutitle, we won't have to cp the kernel */
+   g_autofree char *a_version = get_deployment_ostree_version (repo, a);
+   g_autofree char *b_version = get_deployment_ostree_version (repo, b);
+@@ -2520,13 +2791,26 @@ write_deployments_bootswap (OstreeSysroot *self, GPtrArray *new_deployments,
+ {
+   const int new_bootversion = self->bootversion ? 0 : 1;
+ 
++  if (ostree_sysroot_repo (self)->sdboot_type2
++      && (!bootloader || !g_str_equal (_ostree_bootloader_get_name (bootloader), "systemd-boot")))
++    return glnx_throw (error, "sysroot.sd-boot-type2 requires the systemd-boot bootloader");
++
+   if (!_ostree_sysroot_ensure_boot_fd (self, error))
+     return FALSE;
+ 
++  /* Clear both, so switching sysroot.sd-boot-type2 leaves no stale entries. */
+   g_autofree char *new_loader_entries_dir = g_strdup_printf ("loader.%d/entries", new_bootversion);
++  g_autofree char *new_loader_entries_ostree_dir
++      = g_strdup_printf ("loader.%d/entries.ostree", new_bootversion);
+   if (!glnx_shutil_rm_rf_at (self->boot_fd, new_loader_entries_dir, cancellable, error))
+     return FALSE;
+-  if (!glnx_shutil_mkdir_p_at (self->boot_fd, new_loader_entries_dir, 0755, cancellable, error))
++  if (!glnx_shutil_rm_rf_at (self->boot_fd, new_loader_entries_ostree_dir, cancellable, error))
++    return FALSE;
++  if (!glnx_shutil_mkdir_p_at (self->boot_fd,
++                               ostree_sysroot_repo (self)->sdboot_type2
++                                   ? new_loader_entries_ostree_dir
++                                   : new_loader_entries_dir,
++                               0755, cancellable, error))
+     return FALSE;
+ 
+   /* Only show the osname in bootloader titles if there are multiple
+@@ -2783,6 +3067,11 @@ auto_early_prune_old_deployments (OstreeSysroot *self, GPtrArray *new_deployment
+   if (!_ostree_sysroot_cleanup_bootfs (self, cancellable, error))
+     return FALSE;
+ 
++  /* Type-2 UKIs live in EFI/Linux, not in bootcsum directories, so there is nothing
++   * this can size or prune. */
++  if (self->repo->sdboot_type2)
++    return TRUE;
++
+   /* tracks all the bootcsums currently in /boot */
+   g_autoptr (GHashTable) current_bootcsums
+       = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+@@ -2994,6 +3283,10 @@ ostree_sysroot_write_deployments_with_options (OstreeSysroot *self, GPtrArray *n
+   if (!_ostree_sysroot_ensure_boot_fd (self, error))
+     return FALSE;
+ 
++  /* Before anything is pruned or the staged deployment dropped. */
++  if (!check_sealed_boot_ids (self, new_deployments, cancellable, error))
++    return FALSE;
++
+   const bool skip_early_prune = (self->opt_flags & OSTREE_SYSROOT_GLOBAL_OPT_NO_EARLY_PRUNE) > 0;
+   if (!skip_early_prune && !opts->disable_auto_early_prune
+       && !auto_early_prune_old_deployments (self, new_deployments, cancellable, error))
+@@ -4006,6 +4299,18 @@ ostree_sysroot_stage_tree_with_options (OstreeSysroot *self, const char *osname,
+                                       cancellable, error))
+     return FALSE;
+ 
++  /* Refuse now what finalize-staged would refuse at shutdown. */
++  {
++    g_autoptr (GPtrArray) staged_list = g_ptr_array_new ();
++    g_ptr_array_add (staged_list, deployment);
++    if (!check_sealed_boot_ids (self, staged_list, cancellable, error))
++      return FALSE;
++    if (ostree_sysroot_repo (self)->sdboot_type2
++        && !ostree_bootconfig_parser_get (ostree_deployment_get_bootconfig (deployment),
++                                          "x-ostree-uki-boot-id"))
++      return glnx_throw (error, "sysroot.sd-boot-type2 requires sealed UKI deployments");
++  }
++
+   /* Write out the origin file using the sepolicy from the non-merged root for
+    * now (i.e. using /usr/etc policy, not /etc); in practice we don't really
+    * expect people to customize the label for it.
+@@ -4494,6 +4799,9 @@ ostree_sysroot_deployment_set_kargs_in_place (OstreeSysroot *self, OstreeDeploym
+   else
+     {
+       OstreeBootconfigParser *new_bootconfig = ostree_deployment_get_bootconfig (deployment);
++      if (ostree_bootconfig_parser_get (new_bootconfig, "x-ostree-uki-boot-id"))
++        return glnx_throw (error, "The kernel arguments of a sealed UKI deployment are embedded "
++                                  "in the UKI and cannot be changed in place");
+       ostree_bootconfig_parser_set (new_bootconfig, "options", kargs_str);
+ 
+       g_autofree char *bootconf_filename
+@@ -4574,17 +4882,17 @@ ostree_sysroot_deployment_can_soft_reboot (OstreeSysroot *self, OstreeDeployment
+     return FALSE;
+ 
+   g_autoptr (OstreeKernelArgs) booted_kargs = _ostree_deployment_get_kargs (booted_deployment);
+-  g_assert (booted_kargs);
+-
+   g_autoptr (OstreeKernelArgs) target_kargs = _ostree_deployment_get_kargs (deployment);
+-  // The target kargs can be unset, which means use the merge kargs (same as booted, usually)
+-  if (!target_kargs)
++  // The target kargs can be unset, which means use the merge kargs (same as booted, usually).
++  // Type-1 sealed UKI deployments have none: their command line is in the UKI,
++  // and the same boot checksum means the same UKI.
++  if (!booted_kargs || !target_kargs)
+     return TRUE;
+ 
+   // Compare kargs without the ostree= entry, as that will vary per bootlink even for
+   // the same boot checksum.
+-  g_assert (ostree_kernel_args_delete_if_present (booted_kargs, "ostree", NULL));
+-  g_assert (ostree_kernel_args_delete_if_present (target_kargs, "ostree", NULL));
++  (void)ostree_kernel_args_delete_if_present (booted_kargs, "ostree", NULL);
++  (void)ostree_kernel_args_delete_if_present (target_kargs, "ostree", NULL);
+   return _ostree_kernel_args_equal (booted_kargs, target_kargs);
+ }
+ 
+@@ -4720,6 +5028,8 @@ ostree_sysroot_deployment_kexec_load (OstreeSysroot *self, OstreeDeployment *dep
+   GLNX_AUTO_PREFIX_ERROR ("Loading kernel into kexec", error);
+   OstreeBootconfigParser *bootconfig = ostree_deployment_get_bootconfig (deployment);
+   const char *kargs = ostree_bootconfig_parser_get (bootconfig, "options");
++  if (!kargs || ostree_bootconfig_parser_get (bootconfig, "x-ostree-uki-boot-id"))
++    return glnx_throw (error, "Cannot kexec a sealed UKI deployment");
+   g_autofree char *deployment_dirpath = ostree_sysroot_get_deployment_dirpath (self, deployment);
+   glnx_autofd int deployment_dfd = -1;
+   if (!glnx_opendirat (self->sysroot_fd, deployment_dirpath, FALSE, &deployment_dfd, error))
+diff --git a/src/libostree/ostree-sysroot-private.h b/src/libostree/ostree-sysroot-private.h
+index c8640de0..5a0bc361 100644
+--- a/src/libostree/ostree-sysroot-private.h
++++ b/src/libostree/ostree-sysroot-private.h
+@@ -203,6 +203,18 @@ gboolean _ostree_sysroot_parse_bootdir_name (const char *name, char **out_osname
+ gboolean _ostree_sysroot_list_all_boot_directories (OstreeSysroot *self, char ***out_bootdirs,
+                                                     GCancellable *cancellable, GError **error);
+ 
++/* Sealed UKI helpers for the systemd-boot backend and the cleanup. */
++gboolean _ostree_sysroot_validate_boot_id (const char *boot_id);
++gboolean _ostree_sysroot_read_sealed_uki (OstreeSysroot *self, OstreeDeployment *deployment,
++                                          char **out_boot_id, char **out_uki_relpath,
++                                          GCancellable *cancellable, GError **error);
++gboolean _ostree_sysroot_install_into_boot (OstreeRepo *repo, OstreeSePolicy *sepolicy, int src_dfd,
++                                            const char *src_subpath, int dest_dfd,
++                                            const char *dest_subpath, GCancellable *cancellable,
++                                            GError **error);
++gboolean _ostree_sdboot_type2_cleanup (OstreeSysroot *sysroot, GCancellable *cancellable,
++                                       GError **error);
++
+ gboolean _ostree_sysroot_parse_bootlink (const char *bootlink, int *out_entry_bootversion,
+                                          char **out_osname, char **out_bootcsum,
+                                          int *out_treebootserial, GError **error);
+diff --git a/src/libostree/ostree-sysroot.c b/src/libostree/ostree-sysroot.c
+index c3bad0dc..83f80ba5 100644
+--- a/src/libostree/ostree-sysroot.c
++++ b/src/libostree/ostree-sysroot.c
+@@ -719,10 +719,19 @@ _ostree_sysroot_read_boot_loader_configs (OstreeSysroot *self, int bootversion,
+   if (!read_current_bootversion (self, &current_version, cancellable, error))
+     return FALSE;
+ 
+-  if (current_version == bootversion)
+-    entries_path = g_strdup ("loader/entries");
++  const char *base = current_version == bootversion ? "loader" : NULL;
++  g_autofree char *base_versioned = NULL;
++  if (!base)
++    base = base_versioned = g_strdup_printf ("loader.%d", bootversion);
++
++  /* Type-2 deployments keep their entries in entries.ostree; fall back to entries. */
++  g_autofree char *entries_ostree = g_strconcat (base, "/entries.ostree", NULL);
++  if (!glnx_fstatat_allow_noent (self->boot_fd, entries_ostree, NULL, 0, error))
++    return FALSE;
++  if (errno == 0)
++    entries_path = g_steal_pointer (&entries_ostree);
+   else
+-    entries_path = g_strdup_printf ("loader.%d/entries", bootversion);
++    entries_path = g_strconcat (base, "/entries", NULL);
+ 
+   gboolean entries_exists;
+   g_auto (GLnxDirFdIterator) dfd_iter = {
+@@ -1057,18 +1066,19 @@ static char *
+ get_ostree_kernel_arg_from_config (OstreeBootconfigParser *config)
+ {
+   const char *options = ostree_bootconfig_parser_get (config, "options");
+-  if (!options)
+-    return NULL;
+-
+-  g_auto (GStrv) opts = g_strsplit (options, " ", -1);
+-  for (char **iter = opts; *iter; iter++)
++  if (options)
+     {
+-      const char *opt = *iter;
+-      if (g_str_has_prefix (opt, "ostree="))
+-        return g_strdup (opt + strlen ("ostree="));
++      g_auto (GStrv) opts = g_strsplit (options, " ", -1);
++      for (char **iter = opts; *iter; iter++)
++        {
++          const char *opt = *iter;
++          if (g_str_has_prefix (opt, "ostree="))
++            return g_strdup (opt + strlen ("ostree="));
++        }
+     }
+ 
+-  return NULL;
++  /* Type-1 sealed UKI entries have no options; the bootlink is in a vendor key. */
++  return g_strdup (ostree_bootconfig_parser_get (config, "x-ostree-bootlink"));
+ }
+ 
+ /* From a BLS config, use its ostree= karg to find the deployment it points to and add it to
+@@ -2297,7 +2307,7 @@ clone_deployment (OstreeSysroot *sysroot, OstreeDeployment *target_deployment,
+   /* Copy the bootloader config options */
+   OstreeBootconfigParser *bootconfig = ostree_deployment_get_bootconfig (merge_deployment);
+   g_auto (GStrv) previous_args
+-      = g_strsplit (ostree_bootconfig_parser_get (bootconfig, "options"), " ", -1);
++      = g_strsplit (ostree_bootconfig_parser_get (bootconfig, "options") ?: "", " ", -1);
+   g_autoptr (OstreeKernelArgs) kargs = ostree_kernel_args_new ();
+   ostree_kernel_args_append_argv (kargs, previous_args);
+ 
+diff --git a/src/ostree/ot-admin-instutil-builtin-set-kargs.c b/src/ostree/ot-admin-instutil-builtin-set-kargs.c
+index 0fe4746a..09517504 100644
+--- a/src/ostree/ot-admin-instutil-builtin-set-kargs.c
++++ b/src/ostree/ot-admin-instutil-builtin-set-kargs.c
+@@ -84,7 +84,7 @@ ot_admin_instutil_builtin_set_kargs (int argc, char **argv, OstreeCommandInvocat
+     {
+       OstreeBootconfigParser *bootconfig = ostree_deployment_get_bootconfig (first_deployment);
+       g_auto (GStrv) previous_args
+-          = g_strsplit (ostree_bootconfig_parser_get (bootconfig, "options"), " ", -1);
++          = g_strsplit (ostree_bootconfig_parser_get (bootconfig, "options") ?: "", " ", -1);
+ 
+       ostree_kernel_args_append_argv (kargs, previous_args);
+     }
