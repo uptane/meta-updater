@@ -48,6 +48,11 @@ OSTREE_SEALED_UKI ??= "0"
 # changes when do_uki runs again, not when only the ostree commit is rebuilt.
 OSTREE_SEALED_BOOT_ID ??= "${@d.getVar('BUILD_ID') or d.getVar('DATETIME')}"
 OSTREE_SEALED_BOOT_ID[vardepsexclude] = "DATETIME"
+# "1" with OSTREE_SEALED_UKI: publish the UKIs as systemd-boot type #2 entries
+# ordered by file name, without the version fields in their os-release (needs
+# UKI_OS_RELEASE in uki.bbclass). A device keeps the mode it was flashed with,
+# so build its updates with the same value.
+OSTREE_SYSTEMD_BOOT_TYPE2 ??= "0"
 OSTREE_DEPLOY_DEVICETREE ??= "0"
 OSTREE_DEVICETREE ??= "${KERNEL_DEVICETREE}"
 OSTREE_MULTI_DEVICETREE_SUPPORT ??= "0"

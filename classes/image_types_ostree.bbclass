@@ -186,6 +186,15 @@ python() {
 
     d.setVar('UKI_CMDLINE', '${OSTREE_KERNEL_ARGS} ostree=/ostree/root.${OSTREE_SEALED_BOOT_ID}')
     d.appendVarFlag('do_uki', 'postfuncs', ' sota_uki_boot_id')
+
+    if d.getVar('OSTREE_SYSTEMD_BOOT_TYPE2') != '1':
+        return
+    if d.getVar('OSTREE_BOOTLOADER') != 'systemd-boot':
+        bb.fatal("OSTREE_SYSTEMD_BOOT_TYPE2 needs OSTREE_BOOTLOADER = \"systemd-boot\"")
+    if bb.data.inherits_class('uki', d) and d.getVar('UKI_OS_RELEASE', False) is None:
+        bb.fatal("OSTREE_SYSTEMD_BOOT_TYPE2 needs uki.bbclass with UKI_OS_RELEASE support")
+    d.setVar('UKI_OS_RELEASE', '${WORKDIR}/uki-os-release')
+    d.appendVarFlag('do_uki', 'prefuncs', ' sota_uki_os_release')
 }
 
 # do_uki does not run again for a new DATETIME; record the boot id it used
@@ -194,6 +203,18 @@ python sota_uki_boot_id() {
     with open(path + '.tmp', 'w') as f:
         f.write(d.getVar('OSTREE_SEALED_BOOT_ID') + '\n')
     os.replace(path + '.tmp', path)
+}
+
+# os-release fields systemd-boot would sort type #2 entries by
+SOTA_UKI_OS_RELEASE_SKIP = "IMAGE_VERSION VERSION VERSION_ID BUILD_ID"
+
+python sota_uki_os_release() {
+    skip = d.getVar('SOTA_UKI_OS_RELEASE_SKIP').split()
+    src = d.getVar('RECIPE_SYSROOT') + d.getVar('prefix') + '/lib/os-release'
+    with open(src) as f:
+        lines = [l for l in f if l.split('=', 1)[0].strip() not in skip]
+    with open(d.getVar('UKI_OS_RELEASE'), 'w') as f:
+        f.writelines(lines)
 }
 
 EXTRA_OSTREE_COMMIT:append:cfs-signed = " \

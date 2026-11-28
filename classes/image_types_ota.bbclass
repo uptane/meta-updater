@@ -11,6 +11,8 @@ TAR_IMAGE_ROOTFS:task-image-ota = "${OTA_SYSROOT}"
 # while causing ostree to enable fsverity upon deployments on the device.
 OSTREE_OTA_REPO_CONFIG:append:cfs-support = " ex-integrity.composefs:true"
 OSTREE_OTA_REPO_CONFIG:append:cfs-signed = " ex-integrity.fsverity:maybe"
+# Not from anonymous python: image.bbclass expands IMAGE_CMD before that runs
+OSTREE_OTA_REPO_CONFIG:append = "${@' sysroot.sd-boot-type2:true' if d.getVar('OSTREE_SEALED_UKI') == '1' and d.getVar('OSTREE_SYSTEMD_BOOT_TYPE2') == '1' else ''}"
 
 # The composefs initramfs module only enables fs-verity on an ext4 root, so a
 # signed composefs image on btrfs would not boot.
