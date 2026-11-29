@@ -57,11 +57,15 @@ OSTREE_DEPLOY_DEVICETREE ??= "0"
 OSTREE_DEVICETREE ??= "${KERNEL_DEVICETREE}"
 OSTREE_MULTI_DEVICETREE_SUPPORT ??= "0"
 OSTREE_SYSROOT_READONLY ??= "0"
+# /boot on its own partition; with systemd-boot, XBOOTLDR next to the ESP.
+# systemd mounts the ESP read-write; an fstab entry can mount it read-only
 OSTREE_SEPARATE_BOOT ??= "0"
 OSTREE_REPO_CONFIG ?= ""
 OSTREE_OTA_REPO_CONFIG ?= ""
 OSTREE_EFI_SIZE ?= "524288"
-OSTREE_WKS_EFI_SIZE ?= "--size ${OSTREE_EFI_SIZE}K"
+# With an XBOOTLDR /boot, the ESP and XBOOTLDR get the same fixed size by default
+OSTREE_WKS_EFI_SIZE ?= "${@'--fixed-size' if d.getVar('OSTREE_BOOTLOADER') == 'systemd-boot' and bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else '--size'} ${OSTREE_EFI_SIZE}K"
+OSTREE_WKS_XBOOTLDR_SIZE ?= "--fixed-size ${OSTREE_EFI_SIZE}K"
 
 INITRAMFS_IMAGE ?= "initramfs-ostree-image"
 
