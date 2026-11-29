@@ -1,0 +1,11 @@
+# short-description: Create an OTA-enabled EFI disk image with an XBOOTLDR /boot
+# long-description: Creates an OTA-enabled EFI disk image that the user
+# can directly dd to boot media. systemd-boot and its loader.conf are on
+# the ESP; the boot content that ostree manages is on a separate XBOOTLDR
+# partition. Both are FAT32 and the same size by default.
+
+part /efi --source bootimg_sota_efi --sourceparams="loader=${EFI_PROVIDER}" --rootfs-dir=${OTA_EFI} --ondisk sda --active --align 1024 --use-uuid ${OSTREE_WKS_EFI_SIZE} --label efi --part-type C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+part /boot --source rootfs --rootfs-dir=${OTA_BOOT}/boot --fstype=vfat --mkfs-extraopts="-F 32 -S 512" --ondisk sda --align 1024 --use-uuid ${OSTREE_WKS_XBOOTLDR_SIZE} --label boot --part-type BC13C2FF-59E6-4262-A352-B275FD6F7172
+part / --source otaimage --ondisk hda --fstype=ext4 --align 1024 --use-uuid
+
+bootloader --source bootimg_sota_efi --timeout=5 --ptable gpt

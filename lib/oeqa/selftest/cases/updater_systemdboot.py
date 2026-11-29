@@ -1,9 +1,19 @@
 # SPDX-License-Identifier: MIT
 
-"""Metadata checks for the initial systemd-boot menu configuration."""
+"""Metadata checks for the systemd-boot configuration."""
+
+import re
 
 from oeqa.selftest.case import OESelftestTestCase
 from oeqa.utils.commands import bitbake, get_bb_var, get_bb_vars
+
+
+def task_body(output, task):
+    """The body of a shell task in bitbake -e output."""
+    match = re.search(r'^%s\(\) \{\n(.*?)^\}' % task, output, re.M | re.S)
+    if not match:
+        raise AssertionError('%s not found in the bitbake -e output' % task)
+    return match.group(1)
 
 
 class SystemdBootTimeoutTests(OESelftestTestCase):
@@ -49,3 +59,52 @@ OSTREE_SYSTEMD_BOOT_TIMEOUT = "not-a-systemd-boot-timeout"
 ''')
         self.assertEqual(get_bb_var('OSTREE_BOOTLOADER', 'core-image-minimal'),
                          'grub')
+
+
+class SeparateBootTests(OESelftestTestCase):
+    """OSTREE_SEPARATE_BOOT with systemd-boot: /boot on XBOOTLDR, next to the ESP."""
+    # sota.bbclass sets SOTA_MACHINE:qemux86-64, which a plain assignment can't
+    # override; the wks file is chosen in sota_intel.bbclass
+    config = '''\
+MACHINE = "qemux86-64"
+SOTA_MACHINE:qemux86-64 = "intel"
+OSTREE_BOOTLOADER = "systemd-boot"
+IMAGE_FSTYPES = "wic"
+'''
+    image = 'core-image-minimal'
+
+    def test_xbootldr_layout(self):
+        self.write_config(self.config + 'OSTREE_SEPARATE_BOOT = "1"\n')
+        variables = get_bb_vars(['WKS_FILE', 'OSTREE_EFI_SIZE', 'OSTREE_WKS_EFI_SIZE',
+                                 'OSTREE_WKS_XBOOTLDR_SIZE', 'WICVARS'], self.image)
+        self.assertEqual(variables['WKS_FILE'], 'efiimage-sota-xbootldr.wks.in')
+        size = '--fixed-size %sK' % variables['OSTREE_EFI_SIZE']
+        self.assertEqual(variables['OSTREE_WKS_EFI_SIZE'], size)
+        self.assertEqual(variables['OSTREE_WKS_XBOOTLDR_SIZE'], size)
+        self.assertIn('OTA_EFI', variables['WICVARS'].split())
+        body = task_body(bitbake('-e %s' % self.image).output, 'do_image_ostree')
+        self.assertRegex(body, r'\[ True = True \]; then\n\s*mkdir -p efi\n')
+
+    def test_ota_esp_refused(self):
+        self.write_config(self.config + 'OSTREE_SEPARATE_BOOT = "1"\nIMAGE_FSTYPES = "ota-esp wic"\n')
+        result = bitbake('-e %s' % self.image, ignore_status=True)
+        self.assertNotEqual(result.status, 0)
+        self.assertIn('ota-esp is not supported with OSTREE_SEPARATE_BOOT', result.output)
+
+    def test_single_esp_without_option(self):
+        self.write_config(self.config)
+        variables = get_bb_vars(['WKS_FILE', 'OSTREE_EFI_SIZE', 'OSTREE_WKS_EFI_SIZE'],
+                                self.image)
+        self.assertEqual(variables['WKS_FILE'], 'efiimage-sota.wks.in')
+        self.assertEqual(variables['OSTREE_WKS_EFI_SIZE'],
+                         '--size %sK' % variables['OSTREE_EFI_SIZE'])
+        body = task_body(bitbake('-e %s' % self.image).output, 'do_image_ostree')
+        self.assertRegex(body, r'\[ False = True \]; then\n\s*mkdir -p efi\n')
+
+    def test_grub_ignores_option(self):
+        self.write_config(self.config + 'OSTREE_BOOTLOADER = "grub"\nOSTREE_SEPARATE_BOOT = "1"\n')
+        variables = get_bb_vars(['WKS_FILE', 'OSTREE_EFI_SIZE', 'OSTREE_WKS_EFI_SIZE'],
+                                self.image)
+        self.assertEqual(variables['WKS_FILE'], 'efiimage-sota.wks.in')
+        self.assertEqual(variables['OSTREE_WKS_EFI_SIZE'],
+                         '--size %sK' % variables['OSTREE_EFI_SIZE'])
