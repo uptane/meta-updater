@@ -57,6 +57,7 @@ IMAGE_TYPEDEP:ota = "ostreecommit"
 do_image_ota[dirs] = "${OTA_SYSROOT} ${OTA_BOOT} ${OTA_EFI}"
 do_image_ota[cleandirs] = "${OTA_SYSROOT} ${OTA_BOOT} ${OTA_EFI}"
 do_image_ota[depends] = "${@'grub:do_populate_sysroot' if d.getVar('OSTREE_BOOTLOADER') == 'grub' else ''} \
+                         ${@'systemd-boot:do_deploy' if d.getVar('OSTREE_BOOTLOADER') == 'systemd-boot' else ''} \
                          ${@'virtual/bootloader:do_deploy' if d.getVar('OSTREE_BOOTLOADER') == 'u-boot' else ''}"
 WICVARS:append = " OTA_BOOT OTA_EFI OSTREE_SYSTEMD_BOOT_TIMEOUT"
 do_image_wic[depends] += "${@'%s:do_image_ota' % d.getVar('PN') if oe.types.boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else ''}"
@@ -170,7 +171,8 @@ IMAGE_CMD:ota () {
 		if [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT'))} = True ]; then
 			efi_root=${OTA_EFI}
 		fi
-		install -D ${IMAGE_ROOTFS}${nonarch_base_libdir}/systemd/boot/efi/systemd-boot${EFI_ARCH}.efi $efi_root/boot/${EFIDIR}/${EFI_BOOT_IMAGE}
+		# the deployed copy is the one wic puts on the ESP
+		install -D ${DEPLOY_DIR_IMAGE}/systemd-boot${EFI_ARCH}.efi $efi_root/boot/${EFIDIR}/${EFI_BOOT_IMAGE}
 	fi
 
 	# /boot on its own partition, built from ${OTA_BOOT} (systemd-boot is
