@@ -5,7 +5,7 @@
 import re
 
 from oeqa.selftest.case import OESelftestTestCase
-from oeqa.utils.commands import bitbake, get_bb_var, get_bb_vars
+from oeqa.utils.commands import bitbake, get_bb_var, get_bb_vars, runCmd
 
 
 def task_body(output, task):
@@ -108,3 +108,15 @@ IMAGE_FSTYPES = "wic"
         self.assertEqual(variables['WKS_FILE'], 'efiimage-sota.wks.in')
         self.assertEqual(variables['OSTREE_WKS_EFI_SIZE'],
                          '--size %sK' % variables['OSTREE_EFI_SIZE'])
+
+    def test_systemd_boot_from_deploy_dir(self):
+        for separate_boot in ('0', '1'):
+            with self.subTest(separate_boot=separate_boot):
+                self.write_config(self.config + 'OSTREE_SEPARATE_BOOT = "%s"\n' % separate_boot)
+                depends = runCmd('bitbake-getvar -r %s --value -f depends do_image_ota'
+                                 % self.image).output
+                self.assertIn('systemd-boot:do_deploy', depends.split())
+                deploy_dir = get_bb_var('DEPLOY_DIR_IMAGE', self.image)
+                body = task_body(bitbake('-e %s' % self.image).output, 'do_image_ota')
+                self.assertIn('install -D %s/systemd-boot' % deploy_dir, body)
+                self.assertNotIn('/systemd/boot/efi/systemd-boot', body)
