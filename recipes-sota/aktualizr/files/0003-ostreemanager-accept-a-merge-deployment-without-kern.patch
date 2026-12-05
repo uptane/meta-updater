@@ -1,0 +1,38 @@
+From 71d658f0fefa02574a80744ad35404f9db100e44 Mon Sep 17 00:00:00 2001
+From: Ricardo Salveti <ricardo.salveti@oss.qualcomm.com>
+Date: Sat, 28 Nov 2026 23:26:23 +0000
+Subject: [PATCH] ostreemanager: accept a merge deployment without kernel
+ options
+
+OstreeManager::install() builds a std::string from the merge
+deployment's "options", which ostree_bootconfig_parser_get() returns as
+NULL for an entry without an options line, and crashes. Such entries
+appear, for one, when the deployment boots a sealed UKI whose kernel
+command line is embedded in the UKI. Treat a missing options line as no
+kernel arguments.
+
+Assisted-by: Claude Code:claude-opus-5-5
+Upstream-Status: Submitted [https://github.com/uptane/aktualizr/pull/140]
+
+Signed-off-by: Ricardo Salveti <ricardo.salveti@oss.qualcomm.com>
+---
+ src/libaktualizr/package_manager/ostreemanager.cc | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/libaktualizr/package_manager/ostreemanager.cc b/src/libaktualizr/package_manager/ostreemanager.cc
+index 5c1ef9a58..2ad493f36 100644
+--- a/src/libaktualizr/package_manager/ostreemanager.cc
++++ b/src/libaktualizr/package_manager/ostreemanager.cc
+@@ -198,8 +198,10 @@ data::InstallationResult OstreeManager::install(const Uptane::Target &target) co
+     return install_res;
+   }
+ 
+-  std::string args_content =
+-      std::string(ostree_bootconfig_parser_get(ostree_deployment_get_bootconfig(merge_deployment.get()), "options"));
++  // A deployment booted from a UKI with an embedded command line can have no options at all.
++  const char *options =
++      ostree_bootconfig_parser_get(ostree_deployment_get_bootconfig(merge_deployment.get()), "options");
++  std::string args_content = options != nullptr ? options : "";
+   std::vector<std::string> args_vector;
+   // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
+   boost::split(args_vector, args_content, boost::is_any_of(" "));
