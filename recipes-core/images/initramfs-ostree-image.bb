@@ -11,6 +11,7 @@ PACKAGE_INSTALL = "initramfs-framework-base \
 
 PACKAGE_INSTALL:append:cfs-support = " \
 		   initramfs-module-composefs \
+		   initramfs-module-machineid \
 "
 
 SYSTEMD_DEFAULT_TARGET = "initrd.target"
