@@ -212,6 +212,11 @@ The main pieces are:
   module, which enables fs-verity on the first boot of a signed image. Its
   package also carries the initramfs copy of `prepare-root.conf` and, for
   `cfs-signed`, the public key (`/etc/ostree/initramfs-root-binding.key`).
+- `recipes-core/initrdscripts/initramfs-framework/machineid`: the initramfs
+  module that keeps the machine ID when `/etc` is transient. It stores the
+  ID in `/ostree/.machine-id` on the physical root and passes it to systemd
+  as the `system.machine_id` credential. Under QEMU, `snapshot=on` discards
+  that file, so boot without it to see the ID stay the same.
 - `recipes-kernel/linux/composefs.inc`: the kernel configuration fragments.
 - `classes/image_types_ostree.bbclass`, `classes/image_types_ota.bbclass`:
   signed commits, the repository configuration and the ext4 `verity` feature.
@@ -219,7 +224,7 @@ The main pieces are:
 The variables are documented in `classes/cfs-signed.bbclass` and
 `ostree-prepare-root.inc`. The generated key pair is for development only,
 and composefs builds make `/etc` transient, so changes to it are lost on
-reboot.
+reboot; only the machine ID is kept, by the `machineid` module.
 
 When changing the composefs support:
 
