@@ -15,6 +15,8 @@ OSTREE_KERNEL_ARGS ?= "console=${KERNEL_CONSOLE} ${OSTREE_KERNEL_ARGS_COMMON} ${
 QCOM_ESP_IMAGE = ""
 QCOM_ESP_FILE = "${IMGDEPLOYDIR}/${IMAGE_LINK_NAME}.ota-esp"
 IMAGE_QCOMFLASH_FS_TYPE = "ota-ext4"
+# The partition qcomflash writes the ota-ext4 image to, as for non-sota
+OSTREE_KERNEL_ARGS_COMMON ?= "root=${QCOM_BOOTIMG_ROOTFS} rootfstype=ext4"
 
 EXTRA_IMAGECMD:ota-esp = "-s 1 -S ${QCOM_VFAT_SECTOR_SIZE}"
 
