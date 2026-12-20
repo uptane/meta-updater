@@ -21,7 +21,7 @@ IMAGE_CMD:ostree:append() {
             fi
             # The masks of systemd-boot units are created after that pass too;
             # label them as the /etc paths they become, as the earlier pass would
-            for unit in systemd-boot-update.service; do
+            for unit in systemd-boot-update.service systemd-boot-random-seed.service; do
                 link=${OSTREE_ROOTFS}/usr/etc/systemd/system/$unit
                 if [ -L $link ] && ! setfiles -m -r ${OSTREE_ROOTFS}/usr ${FC_PATH} $link; then
                     bbwarn "Failed to set SELinux contexts on $link"

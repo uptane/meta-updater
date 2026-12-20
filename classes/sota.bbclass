@@ -57,6 +57,9 @@ OSTREE_WKS_XBOOTLDR_SIZE ?= "--fixed-size ${OSTREE_EFI_SIZE}K"
 # systemd-boot only: "0" masks systemd-boot-update.service, which would
 # replace the ESP's systemd-boot outside OSTree
 OSTREE_SYSTEMD_BOOT_UPDATE ??= "0"
+# systemd-boot only: "0" masks systemd-boot-random-seed.service, which writes
+# loader/random-seed on the ESP at every boot; "0" by default with OSTREE_SEPARATE_BOOT
+OSTREE_SYSTEMD_BOOT_RANDOM_SEED ??= "${@'0' if bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else '1'}"
 
 INITRAMFS_IMAGE ?= "initramfs-ostree-image"
 

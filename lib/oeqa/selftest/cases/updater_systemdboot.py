@@ -145,3 +145,13 @@ class SystemdBootMaskTests(OESelftestTestCase):
         self.write_config(self.config + 'OSTREE_BOOTLOADER = "grub"\n')
         body = task_body(bitbake('-e %s' % self.image).output, 'do_image_ostree')
         self.assertRegex(body, r'\[ "grub" = "systemd-boot" \]; then\n\s*mkdir -p usr/etc/systemd/system\n')
+
+    def test_random_seed_masked_with_separate_boot(self):
+        self.write_config(self.config + 'OSTREE_SEPARATE_BOOT = "1"\n')
+        self.assertEqual(get_bb_var('OSTREE_SYSTEMD_BOOT_RANDOM_SEED', self.image), '0')
+        self.assertMasked('systemd-boot-random-seed.service', True)
+
+    def test_random_seed_kept_on_single_esp(self):
+        self.write_config(self.config)
+        self.assertEqual(get_bb_var('OSTREE_SYSTEMD_BOOT_RANDOM_SEED', self.image), '1')
+        self.assertMasked('systemd-boot-random-seed.service', False)
