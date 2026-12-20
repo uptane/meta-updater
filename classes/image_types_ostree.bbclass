@@ -164,6 +164,11 @@ IMAGE_CMD:ostree () {
         if [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SYSTEMD_BOOT_UPDATE'))} = False ]; then
             ln -sf /dev/null usr/etc/systemd/system/systemd-boot-update.service
         fi
+        # The service would rewrite loader/random-seed on the ESP at every boot;
+        # with OSTREE_SEPARATE_BOOT the wic plugin also makes the file read-only
+        if [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SYSTEMD_BOOT_RANDOM_SEED'))} = False ]; then
+            ln -sf /dev/null usr/etc/systemd/system/systemd-boot-random-seed.service
+        fi
     fi
 
     # uki is generated at image build time, copy it over

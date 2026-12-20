@@ -59,7 +59,7 @@ do_image_ota[cleandirs] = "${OTA_SYSROOT} ${OTA_BOOT} ${OTA_EFI}"
 do_image_ota[depends] = "${@'grub:do_populate_sysroot' if d.getVar('OSTREE_BOOTLOADER') == 'grub' else ''} \
                          ${@'systemd-boot:do_deploy' if d.getVar('OSTREE_BOOTLOADER') == 'systemd-boot' else ''} \
                          ${@'virtual/bootloader:do_deploy' if d.getVar('OSTREE_BOOTLOADER') == 'u-boot' else ''}"
-WICVARS:append = " OTA_BOOT OTA_EFI OSTREE_SYSTEMD_BOOT_TIMEOUT"
+WICVARS:append = " OTA_BOOT OTA_EFI OSTREE_SYSTEMD_BOOT_TIMEOUT OSTREE_SEPARATE_BOOT OSTREE_SYSTEMD_BOOT_RANDOM_SEED"
 do_image_wic[depends] += "${@'%s:do_image_ota' % d.getVar('PN') if oe.types.boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else ''}"
 IMAGE_CMD:ota () {
 	ostree admin --sysroot=${OTA_SYSROOT} init-fs --modern ${OTA_SYSROOT}
