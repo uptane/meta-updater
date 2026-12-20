@@ -157,6 +157,15 @@ IMAGE_CMD:ostree () {
     # not used in the ostree deployment, can be removed
     rm -rfv boot/*
 
+    if [ -n "${SYSTEMD_USED}" ] && [ "${OSTREE_BOOTLOADER}" = "systemd-boot" ]; then
+        mkdir -p usr/etc/systemd/system
+        # bootctl would replace the ESP's systemd-boot, outside of OSTree, when
+        # an update brings a newer systemd
+        if [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SYSTEMD_BOOT_UPDATE'))} = False ]; then
+            ln -sf /dev/null usr/etc/systemd/system/systemd-boot-update.service
+        fi
+    fi
+
     # uki is generated at image build time, copy it over
     if "${@bb.utils.contains('IMAGE_CLASSES', 'uki', 'true', 'false', d)}"; then
         kernelver="$(cat ${DEPLOY_DIR_IMAGE}/kernel-abiversion)"
