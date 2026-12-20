@@ -120,3 +120,28 @@ IMAGE_FSTYPES = "wic"
                 body = task_body(bitbake('-e %s' % self.image).output, 'do_image_ota')
                 self.assertIn('install -D %s/systemd-boot' % deploy_dir, body)
                 self.assertNotIn('/systemd/boot/efi/systemd-boot', body)
+
+
+class SystemdBootMaskTests(OESelftestTestCase):
+    """The systemd-boot units that would write the ESP outside OSTree."""
+    config = SeparateBootTests.config
+    image = 'core-image-minimal'
+
+    def assertMasked(self, unit, masked):
+        body = task_body(bitbake('-e %s' % self.image).output, 'do_image_ostree')
+        self.assertRegex(body, r'\[ %s = False \]; then\n\s*ln -sf /dev/null usr/etc/systemd/system/%s\n'
+                         % (not masked, re.escape(unit)))
+
+    def test_update_masked_by_default(self):
+        self.write_config(self.config)
+        self.assertEqual(get_bb_var('OSTREE_SYSTEMD_BOOT_UPDATE', self.image), '0')
+        self.assertMasked('systemd-boot-update.service', True)
+
+    def test_update_kept(self):
+        self.write_config(self.config + 'OSTREE_SYSTEMD_BOOT_UPDATE = "1"\n')
+        self.assertMasked('systemd-boot-update.service', False)
+
+    def test_nothing_masked_with_grub(self):
+        self.write_config(self.config + 'OSTREE_BOOTLOADER = "grub"\n')
+        body = task_body(bitbake('-e %s' % self.image).output, 'do_image_ostree')
+        self.assertRegex(body, r'\[ "grub" = "systemd-boot" \]; then\n\s*mkdir -p usr/etc/systemd/system\n')

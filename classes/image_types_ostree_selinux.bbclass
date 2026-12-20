@@ -19,6 +19,14 @@ IMAGE_CMD:ostree:append() {
                     bbwarn "Failed to set SELinux contexts on ${OSTREE_ROOTFS}/usr/etc/tmpfiles.d"
                 fi
             fi
+            # The masks of systemd-boot units are created after that pass too;
+            # label them as the /etc paths they become, as the earlier pass would
+            for unit in systemd-boot-update.service; do
+                link=${OSTREE_ROOTFS}/usr/etc/systemd/system/$unit
+                if [ -L $link ] && ! setfiles -m -r ${OSTREE_ROOTFS}/usr ${FC_PATH} $link; then
+                    bbwarn "Failed to set SELinux contexts on $link"
+                fi
+            done
         else
             bbwarn "Missing SELINUXTYPE or file_contexts under ${OSTREE_ROOTFS}/usr/etc/selinux; skipping OSTree build-time labeling"
         fi
