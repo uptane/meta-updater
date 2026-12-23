@@ -45,6 +45,16 @@ gen_cfs_keys() {
     if [ ! -f "${seckey}" ]; then
         bbfatal "Could not find key file \"${seckey}\"."
     fi
+
+    if [ ! -r "${seckey}" ]; then
+        bbfatal "Key file \"${seckey}\" is not readable by the user running the build."
+    fi
+
+    # The key is the seed and the public key, 32 bytes each. Look at the first line only,
+    # as "ostree commit" does, so that a file with one key per line is fine too.
+    if [ "$(head -n 1 "${seckey}" | tr -d '[:space:]' | base64 -d 2>/dev/null | wc -c)" -ne 64 ]; then
+        bbfatal "The first line of \"${seckey}\" is not a complete ed25519 secret key. ostree needs the whole key on one line; if the file is wrapped, convert it with: (umask 077; tr -d '[:space:]' < old.sec > new.sec)"
+    fi
 }
 
 def cfs_get_key_file_checksums(d):

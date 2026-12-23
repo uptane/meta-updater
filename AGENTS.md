@@ -418,5 +418,5 @@ whose meta-openembedded ships another recipe version than `master`.
 | `qemu-system-x86_64: cannot execute: required file not found` on the host | The ELF interpreter is the in-container `/build/tmp/...` path | Run QEMU through the uninative loader (see "Booting in QEMU") |
 | QEMU "invalid opcode" crash | The default `qemu64` CPU lacks SSE4 | Use `-cpu IvyBridge` |
 | `Wrong fsverity digest in composefs image` at boot | `prepare-root.conf` is missing from the target rootfs | Install it from `ostree_*.bbappend` (see "Composefs") |
-| `Invalid ed25519 secret key: Ill-formed input: expected 64 bytes, got 57 bytes` | The secret key file is line-wrapped base64 | Write it with `base64 -w0`, as `gen-cfs-keys.inc` does |
+| `The first line of "<key>.sec" is not a complete ed25519 secret key` | The secret key file is line-wrapped base64 | Convert it with the command in the message, and write new ones with `base64 -w0`, as `gen-cfs-keys.inc` does |
 | Build warns that `var/lib` is not preserved | OSTree deployments do not carry `/var`; only `/usr` and `/etc` come from the commit | Move the data under `/usr`, or ignore the warning |
