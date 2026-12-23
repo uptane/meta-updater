@@ -158,9 +158,9 @@ composefs_ensure_fsverity() {
 		return 1
 	fi
 
-	deployment="$(realpath -e "${SYSROOT_DIR}${bootparam_ostree}" 2>/dev/null)"
-	if [ -z "${deployment}" ]; then
-		info "Could not determine current deployment (ostree=${bootparam_ostree})"
+	deployment="$(realpath "${SYSROOT_DIR}${bootparam_ostree}" 2>/dev/null)"
+	if [ ! -d "${deployment}" ]; then
+		composefs_warn "Could not determine current deployment (ostree=${bootparam_ostree})"
 		return 1
 	fi
 
