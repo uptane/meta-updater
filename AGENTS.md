@@ -209,9 +209,10 @@ The main pieces are:
 - `recipes-extended/ostree/gen-cfs-keys.inc`: generates the key pair and
   provides `cfs_signed_task_setup()` for the tasks that use it.
 - `recipes-core/initrdscripts/initramfs-framework/composefs`: the initramfs
-  module, which enables fs-verity on the first boot of a signed image. Its
-  package also carries the initramfs copy of `prepare-root.conf` and, for
-  `cfs-signed`, the public key (`/etc/ostree/initramfs-root-binding.key`).
+  module, which enables fs-verity on the first boot in the `signed` and
+  `verity` modes. Its package also carries the initramfs copy of
+  `prepare-root.conf` and, for `cfs-signed`, the public key
+  (`/etc/ostree/initramfs-root-binding.key`).
 - `recipes-core/initrdscripts/initramfs-framework/machineid`: the initramfs
   module that keeps the machine ID when `/etc` is transient. It stores the
   ID in `/ostree/.machine-id` on the physical root and passes it to systemd
@@ -247,8 +248,9 @@ When changing the composefs support:
   `/run/systemd/volatile-root` link that `ostree-prepare-root` creates since
   ostree 2026.3. Check the ostree version before backporting.
 
-On the first boot of a signed image, the initramfs enables fs-verity on every
-object in the OSTree repository, which takes several minutes under QEMU TCG.
+On the first boot in the `signed` or `verity` mode, the initramfs enables
+fs-verity on every object in the OSTree repository, which takes several
+minutes under QEMU TCG.
 With `snapshot=on` that work is discarded, so every boot repeats it.
 `scripts/cfs-enable-fsverity` does this on the host instead. It takes an
 uncompressed `.wic` or `.ota-ext4` image built with `cfs-signed`, needs root

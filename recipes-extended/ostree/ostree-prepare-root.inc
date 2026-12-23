@@ -3,7 +3,8 @@
 # Configuration that goes into prepare-root.conf (see ostree-prepare-root manual):
 #
 # - PREP_ROOT_ETC_TRANSIENT: whether /etc is transient ("true" or "false")
-# - PREP_ROOT_CFS_ENABLED: enabling of composefs ("yes", "no", "maybe" or "signed")
+# - PREP_ROOT_CFS_ENABLED: enabling of composefs ("yes", "no", "maybe", "verity" or "signed";
+#   the last two need cfs-signed)
 #
 PREP_ROOT_ETC_TRANSIENT ?= "true"
 PREP_ROOT_CFS_ENABLED_DEFAULT = "no"
