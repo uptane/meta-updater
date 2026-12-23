@@ -15,8 +15,9 @@ gen_cfs_keys0() {
 
     # Save secret key (concatenate seed and pub key); see libtest.sh in the ostree code base.
     # Use base64 -w0 to avoid line wrapping which would cause ostree to reject the key.
-    (printf "%s" "${seed}" | base64 -d && \
-     printf "%s" "${pub}"  | base64 -d) | base64 -w0 > "${seckey}"
+    (umask 077 && \
+     (printf "%s" "${seed}" | base64 -d && \
+      printf "%s" "${pub}"  | base64 -d) | base64 -w0 > "${seckey}")
 
     # Save public key:
     printf "%s" "${pub}" > "${pubkey}"
