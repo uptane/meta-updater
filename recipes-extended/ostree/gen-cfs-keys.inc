@@ -33,6 +33,8 @@ gen_cfs_keys() {
     if [ "${CFS_GENERATE_KEYS}" = "1" ]; then
         if [ -f "${pubkey}" ] && [ -f "${seckey}" ]; then
 	    bbnote "Key pair \"${CFS_SIGN_KEYNAME}\" already exists; skipping generation."
+	elif [ -f "${pubkey}" ] || [ -f "${seckey}" ]; then
+	    bbfatal "Only one of \"${pubkey}\" and \"${seckey}\" exists. Restore the missing file, or delete the other one to generate a new key pair."
 	else
 	    bbnote "Generating key pair \"${CFS_SIGN_KEYNAME}\" (.pub, .sec)."
 	    gen_cfs_keys0 "${CFS_SIGN_KEYDIR}" "${CFS_SIGN_KEYNAME}"
