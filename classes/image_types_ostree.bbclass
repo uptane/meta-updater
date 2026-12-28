@@ -263,7 +263,7 @@ IMAGE_CMD:ostreecommit () {
 
     echo $ostree_target_hash > ${WORKDIR}/ostree_manifest
 
-    if [ ${@ oe.types.boolean('${OSTREE_UPDATE_SUMMARY}')} = True ]; then
+    if [ ${@ bb.utils.to_boolean('${OSTREE_UPDATE_SUMMARY}')} = True ]; then
         ostree --repo=${OSTREE_REPO} summary -u
     fi
 }

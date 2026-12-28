@@ -15,7 +15,7 @@ ALLOW_EMPTY:ostree-devicetrees = "1"
 FILES:ostree-kernel = "${nonarch_base_libdir}/modules/*/vmlinuz"
 FILES:ostree-initramfs = "${nonarch_base_libdir}/modules/*/initramfs.img"
 FILES:ostree-devicetrees = "${nonarch_base_libdir}/modules/*/dtb/* \
-    ${@'' if oe.types.boolean(d.getVar('OSTREE_MULTI_DEVICETREE_SUPPORT')) else '${nonarch_base_libdir}/modules/*/devicetree'} \
+    ${@'' if bb.utils.to_boolean(d.getVar('OSTREE_MULTI_DEVICETREE_SUPPORT')) else '${nonarch_base_libdir}/modules/*/devicetree'} \
 "
 
 PACKAGE_ARCH = "${MACHINE_ARCH}"
@@ -49,14 +49,14 @@ do_install() {
             cp ${INITRAMFS_DEPLOY_DIR_IMAGE}/${INITRAMFS_IMAGE}-${MACHINE}.${INITRAMFS_FSTYPES} $kerneldir/initramfs.img
         fi
 
-        if [ ${@ oe.types.boolean('${OSTREE_DEPLOY_DEVICETREE}')} = True ] && [ -n "${OSTREE_DEVICETREE}" ]; then
+        if [ ${@ bb.utils.to_boolean('${OSTREE_DEPLOY_DEVICETREE}')} = True ] && [ -n "${OSTREE_DEVICETREE}" ]; then
             mkdir -p $kerneldir/dtb
             for dts_file in ${OSTREE_DEVICETREE}; do
                 dts_file_basename=$(basename $dts_file)
                 cp ${DEPLOY_DIR_IMAGE}/$dts_file_basename $kerneldir/dtb/$dts_file_basename
             done
 
-            if [ ${@ oe.types.boolean('${OSTREE_MULTI_DEVICETREE_SUPPORT}')} = False ]; then
+            if [ ${@ bb.utils.to_boolean('${OSTREE_MULTI_DEVICETREE_SUPPORT}', False)} = False ]; then
                 cp $kerneldir/dtb/$(basename $(echo ${OSTREE_DEVICETREE} | awk '{print $1}')) $kerneldir/devicetree
             fi
         fi

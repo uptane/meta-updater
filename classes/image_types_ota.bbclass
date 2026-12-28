@@ -47,7 +47,7 @@ do_image_ota[cleandirs] = "${OTA_SYSROOT} ${OTA_BOOT}"
 do_image_ota[depends] = "${@'grub:do_populate_sysroot' if d.getVar('OSTREE_BOOTLOADER') == 'grub' else ''} \
                          ${@'virtual/bootloader:do_deploy' if d.getVar('OSTREE_BOOTLOADER') == 'u-boot' else ''}"
 WICVARS:append = " OTA_BOOT OSTREE_SYSTEMD_BOOT_TIMEOUT"
-do_image_wic[depends] += "${@'%s:do_image_ota' % d.getVar('PN') if oe.types.boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else ''}"
+do_image_wic[depends] += "${@'%s:do_image_ota' % d.getVar('PN') if bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else ''}"
 IMAGE_CMD:ota () {
 	ostree admin --sysroot=${OTA_SYSROOT} init-fs --modern ${OTA_SYSROOT}
 	ostree admin --sysroot=${OTA_SYSROOT} os-init ${OSTREE_OSNAME}
@@ -111,7 +111,7 @@ IMAGE_CMD:ota () {
 	ostree --repo=${OTA_SYSROOT}/ostree/repo refs --create=${OSTREE_OSNAME}:${OSTREE_BRANCHNAME} ${ostree_target_hash}
 	ostree admin --sysroot=${OTA_SYSROOT} deploy ${kargs_list} --os=${OSTREE_OSNAME} ${OSTREE_OSNAME}:${OSTREE_BRANCHNAME}
 
-	if [ ${@ oe.types.boolean('${OSTREE_SYSROOT_READONLY}')} = True ]; then
+	if [ ${@ bb.utils.to_boolean('${OSTREE_SYSROOT_READONLY}')} = True ]; then
 		ostree config --repo=${OTA_SYSROOT}/ostree/repo set sysroot.readonly true
 	fi
 
@@ -160,7 +160,7 @@ IMAGE_CMD:ota () {
 	# handled above): keep the empty directory in the sysroot as its mount
 	# point. OSTree's "boot -> ." symlink resolves the /boot prefix of the
 	# bootloader config paths at the partition root.
-	if [ "${OSTREE_BOOTLOADER}" != "systemd-boot" ] && [ ${@ oe.types.boolean('${OSTREE_SEPARATE_BOOT}')} = True ]; then
+	if [ "${OSTREE_BOOTLOADER}" != "systemd-boot" ] && [ ${@ bb.utils.to_boolean('${OSTREE_SEPARATE_BOOT}')} = True ]; then
 		cp -a ${OTA_SYSROOT}/boot/. ${OTA_BOOT}/
 		find ${OTA_SYSROOT}/boot -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 	fi
