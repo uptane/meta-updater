@@ -12,7 +12,9 @@ PACKAGECONFIG:remove = "static"
 PTEST_ENABLED:sota = "0"
 
 # Build ostree with composefs support only if override "cfs-support" is set.
-PACKAGECONFIG:append:cfs-support = " composefs"
+# Not for nativesdk: there is no nativesdk-composefs.
+PACKAGECONFIG:append:cfs-support:class-target = " composefs"
+PACKAGECONFIG:append:cfs-support:class-native = " composefs"
 
 # Ensure ed25519 is available for signing commits.
 PACKAGECONFIG:append:cfs-signed = " ed25519-libsodium"

@@ -15,8 +15,9 @@ gen_cfs_keys0() {
 
     # Save secret key (concatenate seed and pub key); see libtest.sh in the ostree code base.
     # Use base64 -w0 to avoid line wrapping which would cause ostree to reject the key.
-    (printf "%s" "${seed}" | base64 -d && \
-     printf "%s" "${pub}"  | base64 -d) | base64 -w0 > "${seckey}"
+    (umask 077 && \
+     (printf "%s" "${seed}" | base64 -d && \
+      printf "%s" "${pub}"  | base64 -d) | base64 -w0 > "${seckey}")
 
     # Save public key:
     printf "%s" "${pub}" > "${pubkey}"
@@ -33,6 +34,8 @@ gen_cfs_keys() {
     if [ "${CFS_GENERATE_KEYS}" = "1" ]; then
         if [ -f "${pubkey}" ] && [ -f "${seckey}" ]; then
 	    bbnote "Key pair \"${CFS_SIGN_KEYNAME}\" already exists; skipping generation."
+	elif [ -f "${pubkey}" ] || [ -f "${seckey}" ]; then
+	    bbfatal "Only one of \"${pubkey}\" and \"${seckey}\" exists. Restore the missing file, or delete the other one to generate a new key pair."
 	else
 	    bbnote "Generating key pair \"${CFS_SIGN_KEYNAME}\" (.pub, .sec)."
 	    gen_cfs_keys0 "${CFS_SIGN_KEYDIR}" "${CFS_SIGN_KEYNAME}"
@@ -41,6 +44,16 @@ gen_cfs_keys() {
 
     if [ ! -f "${seckey}" ]; then
         bbfatal "Could not find key file \"${seckey}\"."
+    fi
+
+    if [ ! -r "${seckey}" ]; then
+        bbfatal "Key file \"${seckey}\" is not readable by the user running the build."
+    fi
+
+    # The key is the seed and the public key, 32 bytes each. Look at the first line only,
+    # as "ostree commit" does, so that a file with one key per line is fine too.
+    if [ "$(head -n 1 "${seckey}" | tr -d '[:space:]' | base64 -d 2>/dev/null | wc -c)" -ne 64 ]; then
+        bbfatal "The first line of \"${seckey}\" is not a complete ed25519 secret key. ostree needs the whole key on one line; if the file is wrapped, convert it with: (umask 077; tr -d '[:space:]' < old.sec > new.sec)"
     fi
 }
 

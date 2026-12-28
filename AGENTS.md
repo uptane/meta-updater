@@ -209,9 +209,10 @@ The main pieces are:
 - `recipes-extended/ostree/gen-cfs-keys.inc`: generates the key pair and
   provides `cfs_signed_task_setup()` for the tasks that use it.
 - `recipes-core/initrdscripts/initramfs-framework/composefs`: the initramfs
-  module, which enables fs-verity on the first boot of a signed image. Its
-  package also carries the initramfs copy of `prepare-root.conf` and, for
-  `cfs-signed`, the public key (`/etc/ostree/initramfs-root-binding.key`).
+  module, which enables fs-verity on the first boot in the `signed` and
+  `verity` modes. Its package also carries the initramfs copy of
+  `prepare-root.conf` and, for `cfs-signed`, the public key
+  (`/etc/ostree/initramfs-root-binding.key`).
 - `recipes-core/initrdscripts/initramfs-framework/machineid`: the initramfs
   module that keeps the machine ID when `/etc` is transient. It stores the
   ID in `/ostree/.machine-id` on the physical root and passes it to systemd
@@ -247,8 +248,9 @@ When changing the composefs support:
   `/run/systemd/volatile-root` link that `ostree-prepare-root` creates since
   ostree 2026.3. Check the ostree version before backporting.
 
-On the first boot of a signed image, the initramfs enables fs-verity on every
-object in the OSTree repository, which takes several minutes under QEMU TCG.
+On the first boot in the `signed` or `verity` mode, the initramfs enables
+fs-verity on every object in the OSTree repository, which takes several
+minutes under QEMU TCG.
 With `snapshot=on` that work is discarded, so every boot repeats it.
 `scripts/cfs-enable-fsverity` does this on the host instead. It takes an
 uncompressed `.wic` or `.ota-ext4` image built with `cfs-signed`, needs root
@@ -418,5 +420,5 @@ whose meta-openembedded ships another recipe version than `master`.
 | `qemu-system-x86_64: cannot execute: required file not found` on the host | The ELF interpreter is the in-container `/build/tmp/...` path | Run QEMU through the uninative loader (see "Booting in QEMU") |
 | QEMU "invalid opcode" crash | The default `qemu64` CPU lacks SSE4 | Use `-cpu IvyBridge` |
 | `Wrong fsverity digest in composefs image` at boot | `prepare-root.conf` is missing from the target rootfs | Install it from `ostree_*.bbappend` (see "Composefs") |
-| `Invalid ed25519 secret key: Ill-formed input: expected 64 bytes, got 57 bytes` | The secret key file is line-wrapped base64 | Write it with `base64 -w0`, as `gen-cfs-keys.inc` does |
+| `The first line of "<key>.sec" is not a complete ed25519 secret key` | The secret key file is line-wrapped base64 | Convert it with the command in the message, and write new ones with `base64 -w0`, as `gen-cfs-keys.inc` does |
 | Build warns that `var/lib` is not preserved | OSTree deployments do not carry `/var`; only `/usr` and `/etc` come from the commit | Move the data under `/usr`, or ignore the warning |

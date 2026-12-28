@@ -142,8 +142,8 @@ composefs_ensure_fsverity() {
 		return 0
 	fi
 
-	# fsverity is only needed when composefs is set to "signed"
-	if [ "${enabled}" != "signed" ]; then
+	# ostree requires fsverity only in these modes
+	if [ "${enabled}" != "signed" ] && [ "${enabled}" != "verity" ]; then
 		info "composefs is enabled (mode=${enabled}) - fsverity not required"
 		return 0
 	fi
@@ -158,9 +158,9 @@ composefs_ensure_fsverity() {
 		return 1
 	fi
 
-	deployment="$(realpath -e "${SYSROOT_DIR}${bootparam_ostree}" 2>/dev/null)"
-	if [ -z "${deployment}" ]; then
-		info "Could not determine current deployment (ostree=${bootparam_ostree})"
+	deployment="$(realpath "${SYSROOT_DIR}${bootparam_ostree}" 2>/dev/null)"
+	if [ ! -d "${deployment}" ]; then
+		composefs_warn "Could not determine current deployment (ostree=${bootparam_ostree})"
 		return 1
 	fi
 
