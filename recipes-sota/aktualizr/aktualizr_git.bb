@@ -6,7 +6,7 @@ LICENSE = "MPL-2.0"
 LIC_FILES_CHKSUM = "file://${S}/LICENSE;md5=815ca599c9df247a0c7f619bab123dad"
 
 DEPENDS = "boost curl openssl libarchive libsodium sqlite3 asn1c-native ostree"
-DEPENDS:append = "${@bb.utils.contains('PTEST_ENABLED', '1', ' coreutils-native net-tools-native aktualizr-native ', '', d)}"
+DEPENDS:append = "${@' coreutils-native net-tools-native aktualizr-native ' if bb.utils.to_boolean(d.getVar('PTEST_ENABLED'), False) else ''}"
 RDEPENDS:${PN}:class-target = "lshw"
 RRECOMMENDS:${PN}:class-target = "${PN}-hwid"
 
@@ -43,15 +43,15 @@ BRANCH ?= "master"
 inherit cmake pkgconfig ptest systemd
 
 # disable ptest by default as it slows down builds quite a lot
-# can be enabled manually by setting 'PTEST_ENABLED:pn-aktualizr' to '1' in local.conf
-PTEST_ENABLED = "0"
+# can be enabled manually by setting 'PTEST_ENABLED:pn-aktualizr' to True in local.conf
+PTEST_ENABLED = False
 
 SYSTEMD_PACKAGES = "${PN} ${PN}-secondary"
 SYSTEMD_SERVICE:${PN} = "aktualizr.service"
 SYSTEMD_SERVICE:${PN}-secondary = "aktualizr-secondary.service"
 
 EXTRA_OECMAKE = "-DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    ${@bb.utils.contains('PTEST_ENABLED', '1', '-DTESTSUITE_VALGRIND=on', '', d)} \
+    ${@'-DTESTSUITE_VALGRIND=on' if bb.utils.to_boolean(d.getVar('PTEST_ENABLED'), False) else ''} \
     -DBUILD_OSTREE=ON"
 
 GARAGE_SIGN_OPS = "${@ d.expand('-DGARAGE_SIGN_ARCHIVE=${UNPACKDIR}/cli-${GARAGE_SIGN_PV}.tgz') if not bb.utils.to_boolean(d.getVar('GARAGE_SIGN_AUTOVERSION')) else ''}"

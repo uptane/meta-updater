@@ -9,8 +9,8 @@ inherit module-base kernel-artifact-names
 
 PACKAGES = "ostree-kernel ostree-initramfs ostree-devicetrees"
 
-ALLOW_EMPTY:ostree-initramfs = "1"
-ALLOW_EMPTY:ostree-devicetrees = "1"
+ALLOW_EMPTY:ostree-initramfs = True
+ALLOW_EMPTY:ostree-devicetrees = True
 
 FILES:ostree-kernel = "${nonarch_base_libdir}/modules/*/vmlinuz"
 FILES:ostree-initramfs = "${nonarch_base_libdir}/modules/*/initramfs.img"

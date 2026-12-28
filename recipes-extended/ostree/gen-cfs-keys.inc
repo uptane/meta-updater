@@ -85,4 +85,4 @@ def cfs_signed_task_setup(d, task):
     d.appendVarFlag(task, 'depends', ' coreutils-native:do_populate_sysroot'
                                      ' openssl-native:do_populate_sysroot')
     d.appendVarFlag(task, 'file-checksums', ' ' + cfs_get_key_file_checksums(d))
-    d.setVarFlag(task, 'nostamp', '1')
+    d.setVarFlag(task, 'nostamp', True)
