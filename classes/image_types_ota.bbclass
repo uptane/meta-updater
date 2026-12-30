@@ -2,7 +2,9 @@ require conf/image-uefi.conf
 
 OTA_SYSROOT = "${WORKDIR}/ota-sysroot"
 OTA_BOOT = "${WORKDIR}/ota-boot"
-PSEUDO_INCLUDE_PATHS .= ",${OTA_SYSROOT},${OTA_BOOT}"
+# ESP content when systemd-boot boots from an XBOOTLDR /boot (OSTREE_SEPARATE_BOOT)
+OTA_EFI = "${WORKDIR}/ota-efi"
+PSEUDO_INCLUDE_PATHS .= ",${OTA_SYSROOT},${OTA_BOOT},${OTA_EFI}"
 TAR_IMAGE_ROOTFS:task-image-ota = "${OTA_SYSROOT}"
 
 # Enable composefs and fsverity on the deployed ostree repo; setting
@@ -21,6 +23,16 @@ python() {
             'ota-btrfs' in (d.getVar('IMAGE_FSTYPES') or '').split():
         bb.fatal("ota-btrfs is not supported with cfs-signed: the composefs "
                  "initramfs module only enables fs-verity on ext4")
+}
+
+# ota-esp packs ota-boot, which holds the XBOOTLDR content and no bootloader
+# when /boot is on XBOOTLDR
+python() {
+    if d.getVar('OSTREE_BOOTLOADER') == 'systemd-boot' and \
+            bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT')) and \
+            any(t.split('.')[0] == 'ota-esp' for t in (d.getVar('IMAGE_FSTYPES') or '').split()):
+        bb.fatal("ota-esp is not supported with OSTREE_SEPARATE_BOOT and "
+                 "systemd-boot: it would hold no bootloader")
 }
 
 python() {
@@ -42,11 +54,13 @@ python() {
 }
 
 IMAGE_TYPEDEP:ota = "ostreecommit"
-do_image_ota[dirs] = "${OTA_SYSROOT} ${OTA_BOOT}"
-do_image_ota[cleandirs] = "${OTA_SYSROOT} ${OTA_BOOT}"
+do_image_ota[dirs] = "${OTA_SYSROOT} ${OTA_BOOT} ${OTA_EFI}"
+do_image_ota[cleandirs] = "${OTA_SYSROOT} ${OTA_BOOT} ${OTA_EFI}"
 do_image_ota[depends] = "${@'grub:do_populate_sysroot' if d.getVar('OSTREE_BOOTLOADER') == 'grub' else ''} \
+                         ${@'systemd-boot:do_deploy' if d.getVar('OSTREE_BOOTLOADER') == 'systemd-boot' else ''} \
                          ${@'virtual/bootloader:do_deploy' if d.getVar('OSTREE_BOOTLOADER') == 'u-boot' else ''}"
-WICVARS:append = " OTA_BOOT OSTREE_SYSTEMD_BOOT_TIMEOUT"
+WICVARS:append = " OTA_BOOT OTA_EFI OSTREE_SYSTEMD_BOOT_TIMEOUT OSTREE_SEPARATE_BOOT OSTREE_SYSTEMD_BOOT_RANDOM_SEED \
+                    OSTREE_SEALED_UKI OSTREE_SYSTEMD_BOOT_TYPE2"
 do_image_wic[depends] += "${@'%s:do_image_ota' % d.getVar('PN') if oe.types.boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else ''}"
 IMAGE_CMD:ota () {
 	ostree admin --sysroot=${OTA_SYSROOT} init-fs --modern ${OTA_SYSROOT}
@@ -148,12 +162,18 @@ IMAGE_CMD:ota () {
 		# separate boot as it will be consumed by wic later
 		# copy as ostree deploys with hard link by default
 		cp -rf ${OTA_SYSROOT}/boot ${OTA_BOOT}
-		# keep an empty boot folder in sysroot for systemd to mount efi in /boot
+		# keep an empty boot folder in sysroot as the boot partition's mount point
 		rm -rf ${OTA_SYSROOT}/boot
 		mkdir -p ${OTA_SYSROOT}/boot
 
-		# install systemd-boot EFI in ota-boot to allow consumption out of wic
-		install -D ${IMAGE_ROOTFS}${nonarch_base_libdir}/systemd/boot/efi/systemd-boot${EFI_ARCH}.efi ${OTA_BOOT}/boot/${EFIDIR}/${EFI_BOOT_IMAGE}
+		# systemd-boot EFI for wic: in ota-boot, or with OSTREE_SEPARATE_BOOT,
+		# where ota-boot is XBOOTLDR, in the ESP's content in ota-efi
+		efi_root=${OTA_BOOT}
+		if [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT'))} = True ]; then
+			efi_root=${OTA_EFI}
+		fi
+		# the deployed copy is the one wic puts on the ESP
+		install -D ${DEPLOY_DIR_IMAGE}/systemd-boot${EFI_ARCH}.efi $efi_root/boot/${EFIDIR}/${EFI_BOOT_IMAGE}
 	fi
 
 	# /boot on its own partition, built from ${OTA_BOOT} (systemd-boot is

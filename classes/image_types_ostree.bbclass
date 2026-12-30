@@ -61,6 +61,12 @@ IMAGE_CMD:ostree () {
     mkdir sysroot
     ln -sf sysroot/ostree ostree
 
+    # The ESP's mount point when /boot is on XBOOTLDR; a read-only root, such
+    # as composefs's, can't have it created at boot
+    if [ "${OSTREE_BOOTLOADER}" = "systemd-boot" ] && [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT'))} = True ]; then
+        mkdir -p efi
+    fi
+
     mkdir -p usr/rootdirs
 
     mv etc usr/
@@ -150,6 +156,20 @@ IMAGE_CMD:ostree () {
 
     # not used in the ostree deployment, can be removed
     rm -rfv boot/*
+
+    if [ -n "${SYSTEMD_USED}" ] && [ "${OSTREE_BOOTLOADER}" = "systemd-boot" ]; then
+        mkdir -p usr/etc/systemd/system
+        # bootctl would replace the ESP's systemd-boot, outside of OSTree, when
+        # an update brings a newer systemd
+        if [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SYSTEMD_BOOT_UPDATE'))} = False ]; then
+            ln -sf /dev/null usr/etc/systemd/system/systemd-boot-update.service
+        fi
+        # The service would rewrite loader/random-seed on the ESP at every boot;
+        # with OSTREE_SEPARATE_BOOT the wic plugin also makes the file read-only
+        if [ ${@ bb.utils.to_boolean(d.getVar('OSTREE_SYSTEMD_BOOT_RANDOM_SEED'))} = False ]; then
+            ln -sf /dev/null usr/etc/systemd/system/systemd-boot-random-seed.service
+        fi
+    fi
 
     # uki is generated at image build time, copy it over
     if "${@bb.utils.contains('IMAGE_CLASSES', 'uki', 'true', 'false', d)}"; then

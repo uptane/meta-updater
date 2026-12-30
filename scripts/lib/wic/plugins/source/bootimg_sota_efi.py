@@ -34,6 +34,20 @@ class BootimgSotaEFIPlugin(SourcePlugin):
 
     name = 'bootimg_sota_efi'
 
+    @staticmethod
+    def bitbake_bool(name, default):
+        """A boolean variable; bitbake accepts only these false values"""
+        value = get_bitbake_var(name)
+        if not value:
+            return default
+        return value.lower() not in ("0", "n", "no", "false")
+
+    @classmethod
+    def read_only_seed(cls):
+        """Only on the ESP of OSTREE_SEPARATE_BOOT: ostree replaces /boot/loader"""
+        return (cls.bitbake_bool("OSTREE_SEPARATE_BOOT", False) and
+                not cls.bitbake_bool("OSTREE_SYSTEMD_BOOT_RANDOM_SEED", True))
+
     @classmethod
     def do_configure_grubefi(cls, creator, cr_workdir):
         """
@@ -84,6 +98,12 @@ class BootimgSotaEFIPlugin(SourcePlugin):
         if not timeout and bootloader.timeout is not None:
             timeout = str(bootloader.timeout)
         loader_conf = "timeout %s\n" % timeout if timeout else ""
+        # ostree writes this default for its type-2 entries to /boot/loader,
+        # which systemd-boot doesn't read when /boot is XBOOTLDR
+        if (cls.bitbake_bool("OSTREE_SEPARATE_BOOT", False) and
+                get_bitbake_var("OSTREE_SEALED_UKI") == "1" and
+                get_bitbake_var("OSTREE_SYSTEMD_BOOT_TYPE2") == "1"):
+            loader_conf += "default ostree-*\n"
 
         logger.debug("Writing systemd-boot config "
                      "%s/hdd/boot/loader/loader.conf", cr_workdir)
@@ -93,6 +113,14 @@ class BootimgSotaEFIPlugin(SourcePlugin):
             os.unlink(config_path)
         with open(config_path, "w") as cfg:
             cfg.write(loader_conf)
+
+        # do_prepare_partition makes it read-only, which tells systemd-boot 262
+        # and later to leave it alone; 261 and later create and rewrite it
+        if cls.read_only_seed():
+            seed_path = "%s/hdd/boot/loader/random-seed" % cr_workdir
+            if os.path.lexists(seed_path):
+                os.unlink(seed_path)
+            open(seed_path, "w").close()
 
 
     @classmethod
@@ -259,6 +287,10 @@ class BootimgSotaEFIPlugin(SourcePlugin):
 
         mcopy_cmd = "mcopy -i %s -s %s/* ::/" % (bootimg, hdddir)
         exec_native_cmd(mcopy_cmd, native_sysroot)
+
+        if source_params.get('loader') == 'systemd-boot' and cls.read_only_seed():
+            mattrib_cmd = "mattrib -i %s +r ::/loader/random-seed" % bootimg
+            exec_native_cmd(mattrib_cmd, native_sysroot)
 
         chmod_cmd = "chmod 644 %s" % bootimg
         exec_cmd(chmod_cmd)

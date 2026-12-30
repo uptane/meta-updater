@@ -57,11 +57,21 @@ OSTREE_DEPLOY_DEVICETREE ??= "0"
 OSTREE_DEVICETREE ??= "${KERNEL_DEVICETREE}"
 OSTREE_MULTI_DEVICETREE_SUPPORT ??= "0"
 OSTREE_SYSROOT_READONLY ??= "0"
+# /boot on its own partition; with systemd-boot, XBOOTLDR next to the ESP.
+# systemd mounts the ESP read-write; an fstab entry can mount it read-only
 OSTREE_SEPARATE_BOOT ??= "0"
 OSTREE_REPO_CONFIG ?= ""
 OSTREE_OTA_REPO_CONFIG ?= ""
 OSTREE_EFI_SIZE ?= "524288"
-OSTREE_WKS_EFI_SIZE ?= "--size ${OSTREE_EFI_SIZE}K"
+# With an XBOOTLDR /boot, the ESP and XBOOTLDR get the same fixed size by default
+OSTREE_WKS_EFI_SIZE ?= "${@'--fixed-size' if d.getVar('OSTREE_BOOTLOADER') == 'systemd-boot' and bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else '--size'} ${OSTREE_EFI_SIZE}K"
+OSTREE_WKS_XBOOTLDR_SIZE ?= "--fixed-size ${OSTREE_EFI_SIZE}K"
+# systemd-boot only: "0" masks systemd-boot-update.service, which would
+# replace the ESP's systemd-boot outside OSTree
+OSTREE_SYSTEMD_BOOT_UPDATE ??= "0"
+# systemd-boot only: "0" masks systemd-boot-random-seed.service and, with
+# OSTREE_SEPARATE_BOOT (its default there), makes loader/random-seed read-only
+OSTREE_SYSTEMD_BOOT_RANDOM_SEED ??= "${@'0' if bb.utils.to_boolean(d.getVar('OSTREE_SEPARATE_BOOT')) else '1'}"
 
 INITRAMFS_IMAGE ?= "initramfs-ostree-image"
 

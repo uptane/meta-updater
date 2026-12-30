@@ -50,6 +50,39 @@ class SystemdBootConfigTests(unittest.TestCase):
                 output = self.configure()
                 self.assertEqual(output.read_text(), "timeout %s\n" % timeout)
 
+    def test_read_only_seed_with_separate_boot(self):
+        seed = self.config.parent / "random-seed"
+        seed.write_text("from the OTA boot tree")
+        self.bitbake_vars.update(OSTREE_SEPARATE_BOOT="1",
+                                 OSTREE_SYSTEMD_BOOT_RANDOM_SEED="0")
+        output = self.configure().parent / "random-seed"
+        self.assertEqual(output.read_bytes(), b"")
+        self.assertEqual(seed.read_text(), "from the OTA boot tree")
+
+    def test_no_seed_otherwise(self):
+        for separate_boot, random_seed in (("1", "1"), ("1", ""), ("0", "0"), ("", "0")):
+            with self.subTest(separate_boot=separate_boot, random_seed=random_seed):
+                self.bitbake_vars.update(OSTREE_SEPARATE_BOOT=separate_boot,
+                                         OSTREE_SYSTEMD_BOOT_RANDOM_SEED=random_seed)
+                output = self.configure().parent / "random-seed"
+                self.assertFalse(output.exists())
+
+    def test_boolean_values(self):
+        for value, expected in (("1", True), ("True", True), ("yes", True),
+                                ("0", False), ("False", False), ("n", False)):
+            with self.subTest(value=value):
+                self.bitbake_vars["OSTREE_SEPARATE_BOOT"] = value
+                self.assertIs(plugin.BootimgSotaEFIPlugin.bitbake_bool(
+                    "OSTREE_SEPARATE_BOOT", None), expected)
+
+    def test_type2_default_on_separate_esp(self):
+        self.bitbake_vars.update(OSTREE_SEALED_UKI="1", OSTREE_SYSTEMD_BOOT_TYPE2="1")
+        for separate_boot, expected in (("1", "timeout 5\ndefault ostree-*\n"),
+                                        ("0", "timeout 5\n")):
+            with self.subTest(separate_boot=separate_boot):
+                self.bitbake_vars["OSTREE_SEPARATE_BOOT"] = separate_boot
+                self.assertEqual(self.configure().read_text(), expected)
+
     def test_clearing_timeout_restores_wks(self):
         self.bitbake_vars["OSTREE_SYSTEMD_BOOT_TIMEOUT"] = "menu-disabled"
         self.assertEqual(self.configure().read_text(), "timeout menu-disabled\n")
