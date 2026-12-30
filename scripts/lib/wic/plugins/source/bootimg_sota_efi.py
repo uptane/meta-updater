@@ -98,6 +98,12 @@ class BootimgSotaEFIPlugin(SourcePlugin):
         if not timeout and bootloader.timeout is not None:
             timeout = str(bootloader.timeout)
         loader_conf = "timeout %s\n" % timeout if timeout else ""
+        # ostree writes this default for its type-2 entries to /boot/loader,
+        # which systemd-boot doesn't read when /boot is XBOOTLDR
+        if (cls.bitbake_bool("OSTREE_SEPARATE_BOOT", False) and
+                get_bitbake_var("OSTREE_SEALED_UKI") == "1" and
+                get_bitbake_var("OSTREE_SYSTEMD_BOOT_TYPE2") == "1"):
+            loader_conf += "default ostree-*\n"
 
         logger.debug("Writing systemd-boot config "
                      "%s/hdd/boot/loader/loader.conf", cr_workdir)

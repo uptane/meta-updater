@@ -75,6 +75,14 @@ class SystemdBootConfigTests(unittest.TestCase):
                 self.assertIs(plugin.BootimgSotaEFIPlugin.bitbake_bool(
                     "OSTREE_SEPARATE_BOOT", None), expected)
 
+    def test_type2_default_on_separate_esp(self):
+        self.bitbake_vars.update(OSTREE_SEALED_UKI="1", OSTREE_SYSTEMD_BOOT_TYPE2="1")
+        for separate_boot, expected in (("1", "timeout 5\ndefault ostree-*\n"),
+                                        ("0", "timeout 5\n")):
+            with self.subTest(separate_boot=separate_boot):
+                self.bitbake_vars["OSTREE_SEPARATE_BOOT"] = separate_boot
+                self.assertEqual(self.configure().read_text(), expected)
+
     def test_clearing_timeout_restores_wks(self):
         self.bitbake_vars["OSTREE_SYSTEMD_BOOT_TIMEOUT"] = "menu-disabled"
         self.assertEqual(self.configure().read_text(), "timeout menu-disabled\n")
