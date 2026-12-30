@@ -2,7 +2,7 @@
 
 def sota_check_boolean_variable(var, d):
     try:
-        oe.types.boolean(d.getVar(var))
+        bb.utils.to_boolean(d.getVar(var))
     except:
         return False
     return True
@@ -58,13 +58,13 @@ def sota_check_variables_validity(status, d):
         bb.warn("SOTA_PACKED_CREDENTIALS is not set, so this build will not push to "
                 "an update server. Set SOTA_SKIP_CRED_WARN = \"1\" to silence this.")
     if not sota_check_boolean_variable("OSTREE_UPDATE_SUMMARY", d):
-        status.addresult("OSTREE_UPDATE_SUMMARY (=%s) should be set to yes/y/true/t/1 or no/n/false/f/0.\n" % d.getVar("OSTREE_UPDATE_SUMMARY"))
+        status.addresult("OSTREE_UPDATE_SUMMARY (=%s) should be set to yes/y/true/1 or no/n/false/0.\n" % d.getVar("OSTREE_UPDATE_SUMMARY"))
     if not sota_check_boolean_variable("OSTREE_DEPLOY_DEVICETREE", d):
-        status.addresult("OSTREE_DEPLOY_DEVICETREE (=%s) should be set to yes/y/true/t/1 or no/n/false/f/0.\n" % d.getVar("OSTREE_DEPLOY_DEVICETREE"))
+        status.addresult("OSTREE_DEPLOY_DEVICETREE (=%s) should be set to yes/y/true/1 or no/n/false/0.\n" % d.getVar("OSTREE_DEPLOY_DEVICETREE"))
     if not sota_check_boolean_variable("GARAGE_SIGN_AUTOVERSION", d):
-        status.addresult("GARAGE_SIGN_AUTOVERSION (=%s) should be set to yes/y/true/t/1 or no/n/false/f/0.\n" % d.getVar("GARAGE_SIGN_AUTOVERSION"))
+        status.addresult("GARAGE_SIGN_AUTOVERSION (=%s) should be set to yes/y/true/1 or no/n/false/0.\n" % d.getVar("GARAGE_SIGN_AUTOVERSION"))
     if not sota_check_boolean_variable("SOTA_DEPLOY_CREDENTIALS", d):
-        status.addresult("SOTA_DEPLOY_CREDENTIALS (=%s) should be set to yes/y/true/t/1 or no/n/false/f/0.\n" % d.getVar("SOTA_DEPLOY_CREDENTIALS"))
+        status.addresult("SOTA_DEPLOY_CREDENTIALS (=%s) should be set to yes/y/true/1 or no/n/false/0.\n" % d.getVar("SOTA_DEPLOY_CREDENTIALS"))
     
 def sota_raise_sanity_error(msg, d):
     if d.getVar("SANITY_USE_EVENTS") == "1":
